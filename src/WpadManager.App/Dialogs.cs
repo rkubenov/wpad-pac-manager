@@ -42,7 +42,7 @@ namespace WpadManager.App
         public RuleEditForm(Rule existing, string cond, string act)
         {
             Text = existing == null ? L.T("Новое правило", "New rule") : L.T("Изменить правило", "Edit rule");
-            Width = 600; Height = 560;
+            ClientSize = new Size(594, 531);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MinimizeBox = false; MaximizeBox = false;
@@ -63,9 +63,9 @@ namespace WpadManager.App
             _condType.SelectedIndexChanged += delegate { _condValue.Enabled = _condType.SelectedIndex != 3; };
             Controls.Add(_condType);
 
-            Add(new Label(), L.T("Значение:", "Value:"), 266, 40, 60, 20, FontStyle.Regular);
+            Add(new Label(), L.T("Значение:", "Value:"), 266, 40, 70, 20, FontStyle.Regular);
             _condValue = new TextBox();
-            _condValue.SetBounds(330, 38, 160, 24);
+            _condValue.SetBounds(338, 38, 152, 24);
             Controls.Add(_condValue);
 
             Button condInsert = new Button();
@@ -159,6 +159,7 @@ namespace WpadManager.App
             cancel.SetBounds(492, 472, 84, 30);
             Controls.Add(ok); Controls.Add(cancel);
             AcceptButton = ok; CancelButton = cancel;
+            Dpi.Scale(this);
             Theme.Apply(this);
         }
 
@@ -327,6 +328,7 @@ namespace WpadManager.App
             close.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             Controls.Add(close);
             CancelButton = close;
+            Dpi.Scale(this);
             Theme.Apply(this);
         }
 
@@ -431,6 +433,7 @@ namespace WpadManager.App
             Controls.Add(bottom);
             CancelButton = cancel;
             ActiveControl = cancel;   // Enter must not overwrite the live file by accident
+            Dpi.Scale(this);
             Theme.Apply(this);
         }
     }
@@ -446,7 +449,7 @@ namespace WpadManager.App
         {
             _store = store;
             Text = L.T("История версий", "Version history");
-            Width = 680; Height = 460;
+            ClientSize = new Size(664, 421);
             StartPosition = FormStartPosition.CenterParent;
 
             _list = new ListBox();
@@ -469,6 +472,7 @@ namespace WpadManager.App
             close.SetBounds(576, 9, 84, 28);
             bottom.Controls.Add(rollback); bottom.Controls.Add(close);
             Controls.Add(bottom);
+            Dpi.Scale(this);
             Theme.Apply(this);
         }
 

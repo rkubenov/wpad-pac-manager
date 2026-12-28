@@ -28,6 +28,30 @@ namespace WpadManager.App
         public Color Critical, Error, Warning, Info, Ok;
     }
 
+    // Sizes in the code are written for a screen at 100% (96 dots per inch). The program tells
+    // Windows (app.manifest) that it scales itself, so they are enlarged here to match the
+    // main screen; fonts are in points and grow on their own.
+    internal static class Dpi
+    {
+        private static readonly float Dots = ScreenDots();
+
+        private static float ScreenDots()
+        {
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX;
+        }
+
+        public static int Px(int at100Percent)
+        {
+            return (int)Math.Round(at100Percent * Dots / 96f);
+        }
+
+        // Enlarge a finished dialog together with everything in it.
+        public static void Scale(Form f)
+        {
+            if (Dots != 96f) f.Scale(new SizeF(Dots / 96f, Dots / 96f));
+        }
+    }
+
     // Light / dark theming for WinForms on .NET Framework 4.x, which has no built-in dark
     // mode. Theme.Apply(form) recolors every control of a form; the toolbar gets its own
     // renderer, and the title bar and scrollbars are switched through the same Windows
