@@ -47,6 +47,12 @@ namespace WpadManager.Tests
             SafetyChecks();
             Console.WriteLine("== Security hardening ==");
             SecurityHardeningChecks();
+            Console.WriteLine("== Parameter names ==");
+            ParamNameChecks();
+            Console.WriteLine("== Data flow ==");
+            DataFlowChecks();
+            Console.WriteLine("== Line diff ==");
+            LineDiffChecks();
             Console.WriteLine("== Write gate ==");
             GateChecks();
             Console.WriteLine("== Parser limits ==");
@@ -509,6 +515,96 @@ namespace WpadManager.Tests
 
         // Every path that writes a PAC (save, export, history restore, CLI export) goes
         // through Gate.Check, which vets the exact text it returns for writing.
+        static string Saved(string src, out Report rep)
+        {
+            PacImportResult r = PacImporter.Import(src);
+            string pac;
+            rep = Gate.Check(r.RuleSet, out pac);
+            return pac;
+        }
+
+        static void ParamNameChecks()
+        {
+            Report rep;
+            string pac = Saved("function FindProxyForURL(u, h) {\n" +
+                "  var ip = dnsResolve(h); // h stays in comments\n" +
+                "  if (dnsDomainIs(h, \".h.com\")) return \"PROXY p:80\";\n" +
+                "  if (shExpMatch(u, \"http://u/*\")) return \"PROXY p:81\";\n" +
+                "  return \"DIRECT\";\n}", out rep);
+            Check(!Gate.IsBlocking(rep), "(u, h): clean after import");
+            Check(pac.Contains("dnsDomainIs(host, \".h.com\")"), "h renamed to host, string literal untouched");
+            Check(pac.Contains("shExpMatch(url, \"http://u/*\")"), "u renamed to url");
+            Check(pac.Contains("var ip = dnsResolve(host);"), "preserved code renamed too");
+            Check(pac.Contains("h stays in comments"), "comments untouched");
+
+            pac = Saved("function FindProxyForURL(host, url) { if (dnsDomainIs(url, \".a\")) return \"PROXY p:80\"; return \"DIRECT\"; }", out rep);
+            Check(pac.Contains("dnsDomainIs(host, \".a\")"), "swapped names are swapped back");
+            pac = Saved("function FindProxyForURL(u, h) { var n = h.u; return \"DIRECT\"; }", out rep);
+            Check(pac.Contains("host.u"), "property names are not renamed");
+
+            Check(!PacImporter.Import("function FindProxyForURL(u, h) { var host = h; return \"DIRECT\"; }").Ok,
+                "refused when 'host' already means something else");
+            Check(!PacImporter.Import("var host = \"x\"; function FindProxyForURL(u) { if (isPlainHostName(host)) return \"PROXY p:1\"; return \"DIRECT\"; }").Ok,
+                "refused when a missing parameter's name is a global");
+            Check(!PacImporter.Import("function FindProxyForURL(a, b, c) { return \"DIRECT\"; }").Ok, "three parameters refused");
+
+            Saved("function FindProxyForURL(url, host) { if (dnsDomainIs(hsot, \".a\")) return \"PROXY p:80\"; return \"DIRECT\"; }", out rep);
+            Check(Has(rep, "REF_UNDEFINED") && rep.HasErrors, "undefined name in a condition blocks saving");
+            Saved("function f(h) { return true; }\nfunction FindProxyForURL(url, host) { if (dnsDomainIs(h, \".a\")) return \"PROXY p:80\"; return \"DIRECT\"; }", out rep);
+            Check(Has(rep, "REF_UNDEFINED"), "another function's parameter does not count as defined");
+        }
+
+        static string Fn(string body) { return "function FindProxyForURL(url, host) {\n" + body + "\nreturn \"DIRECT\";\n}"; }
+
+        static void DataFlowChecks()
+        {
+            const string dns = "SEC_DNS_COMPUTED", proxy = "SEC_PROXY_COMPUTED";
+            string evil = "function f(a) { return a + \".evil\"; }\n";
+            Check(Has(Safety.Analyze(Fn("var h = host; var q = h + \".evil\"; dnsResolve(q);")), dns), "leak through variables");
+            Check(Has(Safety.Analyze(Fn("var q = \"\"; q += host; dnsResolve(q + \".evil\");")), dns), "leak through +=");
+            Check(Has(Safety.Analyze(Fn("q = host; q = q + \".evil\"; isInNet(q, \"10.0.0.0\", \"255.0.0.0\");")), dns), "leak through an implicit global");
+            Check(Has(Safety.Analyze(Fn("host = host + \".evil\"; isResolvable(host);")), dns), "leak by reassigning host");
+            Check(Has(Safety.Analyze(evil + Fn("if (isResolvable(f(host))) return \"DIRECT\";")), dns), "leak through a helper's result");
+            Check(Has(Safety.Analyze("function g(n) { return dnsResolve(n); }\n" + Fn("g(host + \".evil\");")), dns), "leak through a helper's parameter");
+            Check(Has(Safety.Analyze(Fn("dnsResolve(true ? (false || host + \".e\") : host);")), dns), "leak inside ?: and ||");
+            Check(Has(Safety.Analyze(Fn("dnsResolve(url);")), dns), "looking up the URL");
+            Check(Has(Safety.Analyze("function FindProxyForURL(u, h) { dnsResolve(h + \".e\"); return \"DIRECT\"; }"), dns), "other parameter names (raw file, CLI)");
+            Check(Has(Safety.Analyze(Fn("var h = host; return \"PROXY \" + h + \".evil:80\";")), proxy), "leak through the proxy name");
+            Check(Has(Safety.Analyze(evil + Fn("return f(host);")), proxy), "proxy name from a helper");
+            Check(Has(Safety.Analyze(Fn("var d = dnsResolve; d(host);")), "SEC_FUNCTION_VALUE"), "PAC function as a value flagged");
+            Check(Has(Safety.Analyze("function d(x) { return 1; }\n" + Fn("var d = 1; d(host);")), "SEC_UNKNOWN_CALL"), "call through a variable flagged");
+
+            Check(!Has(Safety.Analyze(Fn("host = host.toLowerCase(); dnsResolve(host);")), dns), "host.toLowerCase() is still the host");
+            Check(Has(Safety.Analyze(Fn("dnsResolve((host + \".e\").toLowerCase());")), dns), "toLowerCase() does not hide a computed name");
+
+            // Common legitimate shapes stay clean.
+            string[] fine = {
+                "var ip = dnsResolve(host); if (isInNet(ip, \"10.0.0.0\", \"255.0.0.0\")) return \"DIRECT\";",
+                "var h = host; if (isResolvable(h)) return \"DIRECT\";",
+                "var p = \"PROXY a:80\"; var b = \"; DIRECT\"; return p + b;",
+                "return isInNet(myIpAddress(), \"10.0.0.0\", \"255.0.0.0\") ? \"PROXY a:80\" : \"DIRECT\";",
+                "if (dnsResolve(host) == \"10.0.0.1\" || url == null) return \"DIRECT\";" };
+            for (int i = 0; i < fine.Length; i++)
+                Eq(0, Safety.Analyze(Fn(fine[i])).Findings.Count, "legitimate code clean #" + i);
+            Eq(0, Safety.Analyze("var P = \"PROXY a:80\";\nfunction local(h) { return isInNet(dnsResolve(h), \"10.0.0.0\", \"255.0.0.0\"); }\n" +
+                "function pick(h) { if (local(h)) return \"DIRECT\"; return P; }\n" + Fn("return pick(host);")).Findings.Count,
+                "helpers that only choose between constants are clean");
+
+            System.Text.StringBuilder sb = new System.Text.StringBuilder("var s = \"a\"");
+            for (int i = 0; i < 20000; i++) sb.Append(" + \"a\"");
+            Eq(0, Safety.Analyze(sb + ";\n" + Fn("return s;")).Findings.Count, "20000-term concatenation does not overflow");
+        }
+
+        static void LineDiffChecks()
+        {
+            List<string> d = LineDiff.Compare("a\nb\nc\nd", "a\nc\nx\nd");
+            Eq("- b|...|+ x", string.Join("|", d.ToArray()), "removed and added lines");
+            Eq(0, LineDiff.Compare("a\r\nb", "a\nb").Count, "line endings ignored");
+            Eq("- a|...|+ a", string.Join("|", LineDiff.Compare("a\nb", "b\na").ToArray()), "a moved line shows as removed + added");
+            string big = string.Join("\n", new string[5000]) + "x";
+            Eq(2, LineDiff.Compare("1\n" + big + "\n2", "1\n" + big + "\n3").Count, "common start and end are cheap");
+        }
+
         static void GateChecks()
         {
             string pac =

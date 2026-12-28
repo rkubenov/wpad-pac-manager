@@ -161,6 +161,9 @@ namespace WpadManager.App
             BuildGrid();
             BuildFindings();
             BuildStatusBar();
+            // Docking runs from the back of the z-order to the front: the grid, which takes
+            // what is left, must come last or the toolbar covers its column headers.
+            _grid.Parent.BringToFront();
             Theme.Apply(this);
             _appliedDark = Theme.IsDark;
         }
@@ -197,9 +200,12 @@ namespace WpadManager.App
         {
             ToolStrip ts = new ToolStrip();
             ts.GripStyle = ToolStripGripStyle.Hidden;
-            AddButton(ts, L.T("Импорт .pac/.dat", "Import .pac/.dat"), ImportPac);
-            AddButton(ts, L.T("Новый файл", "New file"), NewFile);
-            AddButton(ts, L.T("Экспорт как…", "Export as…"), ExportPac);
+            // Short labels (details in the tooltips) so that everything fits a 1280-pixel window.
+            AddButton(ts, L.T("Импорт…", "Import…"), ImportPac).ToolTipText =
+                L.T("Открыть файл .pac/.dat", "Open a .pac/.dat file");
+            AddButton(ts, L.T("Новый…", "New…"), NewFile).ToolTipText = L.T("Создать новый файл", "Create a new file");
+            AddButton(ts, L.T("Экспорт…", "Export…"), ExportPac).ToolTipText =
+                L.T("Сохранить копию в другой файл", "Save a copy to another file");
             ts.Items.Add(new ToolStripSeparator());
 
             ts.Items.Add(new ToolStripLabel(L.T("Файл:", "File:")));
@@ -208,7 +214,8 @@ namespace WpadManager.App
             _files.Width = 230;
             _files.SelectedIndexChanged += FileSelected;
             ts.Items.Add(_files);
-            AddButton(ts, L.T("Закрыть файл", "Close file"), CloseFile);
+            AddButton(ts, L.T("Закрыть", "Close"), CloseFile).ToolTipText =
+                L.T("Убрать файл из списка (на диске он останется)", "Remove the file from the list (it stays on disk)");
             ts.Items.Add(new ToolStripSeparator());
 
             AddButton(ts, L.T("Добавить", "Add"), AddRule);
@@ -217,11 +224,13 @@ namespace WpadManager.App
             AddButton(ts, L.T("Вкл/выкл", "On/off"), ToggleEnabled);
             ts.Items.Add(new ToolStripSeparator());
             AddButton(ts, L.T("Проверить", "Check"), RunChecks);
-            AddButton(ts, L.T("DNS-проверка", "DNS check"), DnsResolveAll);
+            AddButton(ts, "DNS", DnsResolveAll).ToolTipText =
+                L.T("Проверить, что домены из правил есть в DNS", "Check that the rules' domains exist in DNS");
             AddButton(ts, L.T("Симулятор", "Simulator"), OpenSimulate);
             ts.Items.Add(new ToolStripSeparator());
-            AddButton(ts, L.T("Сохранить в файл", "Save to file"), SaveToFile);
-            AddButton(ts, L.T("История", "History"), OpenHistory);
+            // Never moved to the overflow menu, however narrow the window is.
+            AddButton(ts, L.T("Сохранить в файл", "Save to file"), SaveToFile).Overflow = ToolStripItemOverflow.Never;
+            AddButton(ts, L.T("История", "History"), OpenHistory).Overflow = ToolStripItemOverflow.Never;
 
             // Language and theme share one drop-down so the busy toolbar keeps its room.
             ToolStripDropDownButton settings = new ToolStripDropDownButton(L.T("Настройки", "Settings"));
@@ -267,11 +276,12 @@ namespace WpadManager.App
             return mi;
         }
 
-        private void AddButton(ToolStrip ts, string text, EventHandler handler)
+        private static ToolStripButton AddButton(ToolStrip ts, string text, EventHandler handler)
         {
             ToolStripButton b = new ToolStripButton(text);
             b.Click += handler;
             ts.Items.Add(b);
+            return b;
         }
 
         private void BuildGrid()
@@ -364,10 +374,7 @@ namespace WpadManager.App
             int to = Current.MoveRule(i, delta);
             if (to < 0) return;
             Current.Rules[to].UpdatedAt = Iso.Now();
-            AfterMutation();
-            _grid.ClearSelection();
-            _grid.Rows[to].Selected = true;
-            _grid.CurrentCell = _grid.Rows[to].Cells[0];
+            AfterMutation(to);
         }
 
         private DataGridViewTextBoxColumn Col(string name, string header, int width)
@@ -1019,7 +1026,7 @@ namespace WpadManager.App
                 r.CreatedAt = Iso.Now();
                 r.UpdatedAt = r.CreatedAt;
                 Current.Rules.Add(r);
-                AfterMutation();
+                AfterMutation(r.Order);
             }
         }
 
@@ -1105,7 +1112,8 @@ namespace WpadManager.App
                 L.T("Удаление", "Delete"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             Current.RemoveRuleAt(i);   // renumbers and keeps preserved code in place
-            AfterMutation();
+            // The rule that took its place, or the new last one — not the "(default)" row.
+            AfterMutation(Math.Max(0, Math.Min(i, Current.Rules.Count - 1)));
         }
 
         private void ToggleEnabled(object sender, EventArgs e)
@@ -1118,13 +1126,28 @@ namespace WpadManager.App
             AfterMutation();
         }
 
+        // Put the selection on a row and make sure it is visible.
+        private void SelectRow(int index)
+        {
+            if (index < 0 || index >= _grid.Rows.Count) return;
+            _grid.CurrentCell = _grid.Rows[index].Cells[0];   // scrolls it into view
+            _grid.ClearSelection();
+            _grid.Rows[index].Selected = true;
+        }
+
+        private void AfterMutation() { AfterMutation(SelectedRowIndex()); }
+
         // After any edit: mark the file as changed, refresh UI + re-run checks.
-        // (Persisting is an explicit "Сохранить".)
-        private void AfterMutation()
+        // (Persisting is an explicit "Сохранить".) Refilling the grid resets its selection to
+        // the first row, so select `row` again: the next On/off or Delete must not hit rule 0.
+        private void AfterMutation(int row)
         {
             if (Doc != null) StateOf(Doc).Dirty = true;
+            int top = _grid.FirstDisplayedScrollingRowIndex;
             RebuildFileSelector();
             RefreshGrid();
+            if (top >= 0 && top < _grid.Rows.Count) _grid.FirstDisplayedScrollingRowIndex = top;
+            SelectRow(row);
             SetStatus();
             RunChecks(null, null);
         }
@@ -1366,6 +1389,7 @@ namespace WpadManager.App
             {
                 if (h.ShowDialog(this) == DialogResult.OK && h.SelectedVersionId != null)
                 {
+                    if (!PrepareRestore(h.SelectedVersionId)) return;
                     RuleStore.Rollback(Doc, h.SelectedVersionId, Environment.UserName);
                     AfterMutation();   // restored in the editor; not yet on disk
 
@@ -1407,6 +1431,45 @@ namespace WpadManager.App
                         L.T("История", "History"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             }
+        }
+
+        // Before a restore replaces the rules and the file: show what would change, ask, and
+        // put unsaved edits into the history so they are not lost. False = do not restore.
+        private bool PrepareRestore(string versionId)
+        {
+            VersionEntry version = Doc.Versions.Find(delegate(VersionEntry v) { return v.Id == versionId; });
+            if (version == null || version.Snapshot == null)
+            {
+                MessageBox.Show(this, L.T("В истории нет правил этой версии.", "The history has no rules for this version."),
+                    L.T("Восстановление", "Restore"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+
+            bool dirty = StateOf(Doc).Dirty;
+            using (RestoreForm f = new RestoreForm(version, SourcePath, dirty,
+                LineDiff.Compare(ComparableText(Current), ComparableText(version.Snapshot))))
+                if (f.ShowDialog(this) != DialogResult.OK) return false;
+            if (!dirty) return true;
+
+            RuleStore.Commit(Doc, Current, Environment.UserName,
+                L.T("Несохранённые правки перед восстановлением", "Unsaved edits before a restore"));
+            try { RuleStore.SaveMerged(HistoryFileOf(Doc), Doc); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, L.T("Восстановление отменено: не удалось сохранить в историю ваши несохранённые правки.\n",
+                    "Restore cancelled: your unsaved edits could not be saved to the history.\n") + ex.Message,
+                    L.T("Восстановление", "Restore"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            return true;
+        }
+
+        // The PAC text without its "Generated: <time>" line, which always differs.
+        private static string ComparableText(RuleSet rs)
+        {
+            string[] lines = PacGenerator.Generate(rs).Split('\n');
+            return string.Join("\n", Array.FindAll(lines,
+                delegate(string s) { return !s.StartsWith("// Generated: ", StringComparison.Ordinal); }));
         }
 
         // ---- a tiny modal text prompt (WinForms has none built in) ----
