@@ -32,8 +32,8 @@ rules visible, checks them, and keeps a per-file history so changes are safe and
 - **Validation** in three passes: security (forbids `eval`/`Function`/host objects,
   prototype-chain escapes, redefinition of PAC built-ins, DNS lookups and proxies computed from
   the request (values are followed through variables and helper functions), undefined names,
-  unknown calls and JS constructs the parser cannot vet; plain string methods such as
-  `toLowerCase()`, `substring()` and `indexOf()` are allowed), structure (unknown functions with
+  unknown calls, loops that may never end and JS constructs the parser cannot vet; plain string
+  methods, regular expressions, arrays and `for` loops are allowed), structure (unknown functions with
   suggestions, argument counts, IP/mask, port ranges, unreachable code), and **shadowing**
   (unreachable / duplicate / conflicting rules). Every write — save, export, restore from
   history, CLI export — goes through one gate that vets the exact text being written; a file

@@ -4,13 +4,13 @@ using System.Text;
 
 namespace WpadManager.Core.Parser
 {
-    public enum TokKind { Ident, Str, Num, Punc, Eof }
+    public enum TokKind { Ident, Str, Num, Regex, Punc, Eof }
 
     public class Token
     {
         public TokKind Kind;
         public string Text;         // raw lexeme (for Str: the unquoted value is in StringValue)
-        public string StringValue;  // decoded value for string literals
+        public string StringValue;  // decoded value for string literals; pattern of a regex
         public int Start;           // char offset (inclusive)
         public int End;             // char offset (exclusive)
         public int Line;            // 1-based
@@ -38,9 +38,15 @@ namespace WpadManager.Core.Parser
     public class Lexer
     {
         private readonly string _s;
+        private static readonly System.Text.RegularExpressions.Regex NumberForm = new System.Text.RegularExpressions.Regex(
+            @"^(0[xX][0-9a-fA-F]+|[0-9]+(\.[0-9]*)?([eE][+-]?[0-9]+)?)\z");
+
         private int _i;
         private int _line;
         private readonly List<Comment> _comments = new List<Comment>();
+        // For every open "(": does a statement start after its ")", as in "if (...) /x/.test(url)"?
+        private readonly Stack<bool> _parens = new Stack<bool>();
+        private bool _statementAfterParen;
 
         public Lexer(string source)
         {
@@ -75,11 +81,72 @@ namespace WpadManager.Core.Parser
                 if (IsIdentStart(c)) { toks.Add(ReadIdent()); continue; }
                 if (c >= '0' && c <= '9') { toks.Add(ReadNumber()); continue; }
                 if (c == '"' || c == '\'') { toks.Add(ReadString(c)); continue; }
+                if (c == '/' && RegexCanStart(toks)) { toks.Add(ReadRegex()); continue; }
+                // Browsers read "<!--" as the start of a comment, even in the middle of code.
+                if (string.CompareOrdinal(_s, _i, "<!--", 0, 4) == 0)
+                    throw new LexError("'<!--' starts a comment in browsers and is not supported", _i, _line);
                 Token p = ReadPunc();
                 if (p == null) throw new LexError("Unexpected character '" + c + "'", _i, _line);
+                if (p.Text == "(")
+                    _parens.Push(IsKeyword(toks, "if") || IsKeyword(toks, "for") || IsKeyword(toks, "while"));
+                else if (p.Text == ")") _statementAfterParen = _parens.Count > 0 && _parens.Pop();
                 toks.Add(p);
             }
             return toks;
+        }
+
+        // "/" starts a regular expression where a value is expected and divides after one. A
+        // wrong guess cannot hide code: the parser takes a regex only as a value and "/" only
+        // between two values, so it would fail there.
+        private bool RegexCanStart(List<Token> toks)
+        {
+            if (toks.Count == 0) return true;
+            Token t = toks[toks.Count - 1];
+            if (t.Kind == TokKind.Ident) return IsKeyword(toks, "return") || IsKeyword(toks, "else") || IsKeyword(toks, "in");
+            if (t.Kind != TokKind.Punc) return false;
+            if (t.Text == ")") return _statementAfterParen;
+            return t.Text != "]" && t.Text != "++" && t.Text != "--";
+        }
+
+        // Is the last token this keyword (and not a property, as in "a.in")?
+        private static bool IsKeyword(List<Token> toks, string word)
+        {
+            int n = toks.Count;
+            return n > 0 && toks[n - 1].Kind == TokKind.Ident && toks[n - 1].Text == word &&
+                !(n > 1 && toks[n - 2].Kind == TokKind.Punc && toks[n - 2].Text == ".");
+        }
+
+        private Token ReadRegex()
+        {
+            int start = _i;
+            bool inClass = false;   // "/" does not end the regex inside [...]
+            _i++;
+            while (true)
+            {
+                if (_i >= _s.Length || IsLineTerminator(_s[_i]))
+                    throw new LexError("Unterminated regular expression", start, _line);
+                char c = _s[_i++];
+                if (c == '\\')
+                {
+                    if (_i >= _s.Length || IsLineTerminator(_s[_i]))
+                        throw new LexError("Unterminated regular expression", start, _line);
+                    _i++;
+                }
+                else if (c == '[') inClass = true;
+                else if (c == ']') inClass = false;
+                else if (c == '/' && !inClass) break;
+            }
+            int end = _i;
+            while (_i < _s.Length && IsIdentPart(_s[_i]))
+            {
+                // g, i and m are the flags every PAC engine has.
+                if ("gim".IndexOf(_s[_i]) < 0 || _s.IndexOf(_s[_i], end, _i - end) >= 0)
+                    throw new LexError("Unsupported regular expression flag '" + _s[_i] + "'", start, _line);
+                _i++;
+            }
+            Token t = Make(TokKind.Regex, _s.Substring(start, _i - start), start, _i);
+            t.StringValue = _s.Substring(start + 1, end - start - 2);
+            return t;
         }
 
         // JavaScript line terminators. A // comment ends at ANY of these, not only at '\n';
@@ -139,7 +206,8 @@ namespace WpadManager.Core.Parser
                 else _i++;
             }
             int textEnd = _i;
-            if (_i + 1 < _s.Length) _i += 2; else _i = _s.Length; // consume */
+            if (_i + 1 >= _s.Length) throw new LexError("Unterminated comment", start, line);
+            _i += 2; // consume */
             Comment cm = new Comment();
             cm.Block = true;
             cm.Text = _s.Substring(textStart, textEnd - textStart).Trim();
@@ -178,6 +246,9 @@ namespace WpadManager.Core.Parser
                 }
                 else break;
             }
+            string text = _s.Substring(start, _i - start);
+            if ((_i < _s.Length && IsIdentPart(_s[_i])) || !NumberForm.IsMatch(text))
+                throw new LexError("Invalid number '" + text + "'", start, line);
             return Make(TokKind.Num, _s.Substring(start, _i - start), start, _i, line);
         }
 

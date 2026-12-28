@@ -24,6 +24,7 @@ namespace WpadManager.Core.Analyze
                 if (t[i].Kind != TokKind.Ident || IsPunc(t, i - 1, ".")) continue;
                 if (IsPunc(t, i + 1, "=") || IsPunc(t, i + 1, "+=") || IsPunc(t, i + 1, "-=") || IsPunc(t, i + 1, "*=") ||
                     IsPunc(t, i + 1, "/=") || IsPunc(t, i + 1, "++") || IsPunc(t, i + 1, "--") ||
+                    (i + 1 < t.Count && t[i + 1].Kind == TokKind.Ident && t[i + 1].Text == "in") ||   // for (x in list)
                     IsPunc(t, i - 1, "++") || IsPunc(t, i - 1, "--"))
                     names.Add(t[i].Text);
             }

@@ -50,6 +50,32 @@ namespace WpadManager.Core.Parser
         public List<Node> Inits = new List<Node>();
     }
 
+    // for (init; test; update) body
+    public class ForStatement : Node
+    {
+        public List<Node> Init = new List<Node>();     // one VarStatement, or expressions; may be empty
+        public Node Test;                              // null = no condition
+        public List<Node> Update = new List<Node>();
+        public Node Body;                              // null for an empty statement
+    }
+
+    // for (x in obj) body
+    public class ForInStatement : Node
+    {
+        public Node Target;   // Identifier, or a VarStatement with one name
+        public Node Obj;
+        public Node Body;     // null for an empty statement
+
+        public string Name
+        {
+            get { Identifier id = Target as Identifier; return id != null ? id.Name : ((VarStatement)Target).Names[0]; }
+        }
+    }
+
+    public class JumpStatement : Node   // break, continue
+    {
+    }
+
     public class ExpressionStatement : Node
     {
         public Node Expr;
@@ -70,6 +96,17 @@ namespace WpadManager.Core.Parser
     public class NumberLit : Node
     {
         public string Raw;
+    }
+
+    public class RegexLit : Node
+    {
+        public string Pattern;
+        public string Flags;
+    }
+
+    public class ArrayLit : Node
+    {
+        public List<Node> Items = new List<Node>();
     }
 
     public class CallExpr : Node
@@ -103,6 +140,12 @@ namespace WpadManager.Core.Parser
     {
         public string Op;   // "!", "-", "+"
         public Node Arg;
+    }
+
+    public class UpdateExpr : Node
+    {
+        public string Op;   // "++" or "--"
+        public Node Arg;    // Identifier or MemberExpr
     }
 
     public class ConditionalExpr : Node
