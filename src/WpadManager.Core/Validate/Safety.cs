@@ -13,8 +13,10 @@ namespace WpadManager.Core.Validate
     //   - redefinition of PAC built-ins (dnsResolve = eval; function dnsDomainIs(){...})
     //   - JS keywords our subset parser does not model (while, new, try, ...): what we
     //     parsed would no longer be what the browser runs, so the file cannot be vetted
-    //   - DNS lookups of computed names (dnsResolve(host + ".x.evil")) and names built
-    //     from host/url — the classic way to leak every visited host to an outside DNS
+    //   - DNS lookups of computed names (dnsResolve(host + ".x.evil")) and proxies computed
+    //     from the request — the classic ways to leak every visited host to an outside
+    //     server. Values are followed through variables and helpers (see DataFlow)
+    //   - names that are not defined: reading one throws, and the PAC fails for everyone
     //   - calls to functions that are neither PAC helpers nor declared in this file
     // The analysis is only as good as the parser's agreement with real JavaScript; the
     // lexer therefore follows JS for line terminators and string escapes, and anything
@@ -87,7 +89,7 @@ namespace WpadManager.Core.Validate
 
             HashSet<string> declared = new HashSet<string>(StringComparer.Ordinal);
             CollectDeclaredFns(prog, declared);
-            Walk(prog, declared, report);
+            Walk(prog, declared, new DataFlow(prog, Children), report);
             return report;
         }
 
@@ -106,21 +108,31 @@ namespace WpadManager.Core.Validate
 
         // Pre-order walk with an explicit stack: a long "a || b || ..." domain list is a
         // left-deep tree thousands of levels deep, too deep for recursion.
-        private static void Walk(Node root, HashSet<string> declared, Report report)
+        private static void Walk(Node root, HashSet<string> declared, DataFlow flow, Report report)
         {
-            Stack<KeyValuePair<Node, Node>> pending = new Stack<KeyValuePair<Node, Node>>();
-            pending.Push(new KeyValuePair<Node, Node>(root, null));
+            Stack<Visit> pending = new Stack<Visit>();
+            pending.Push(new Visit(root, null, flow.Global));
             while (pending.Count > 0)
             {
-                KeyValuePair<Node, Node> item = pending.Pop();
-                Inspect(item.Key, item.Value, declared, report);
-                List<Node> kids = Children(item.Key);
+                Visit item = pending.Pop();
+                FunctionDecl fd = item.Node as FunctionDecl;
+                DataFlow.Scope scope = fd != null ? flow.ScopeOf(fd) : item.Scope;
+                Inspect(item.Node, item.Parent, declared, flow, scope, report);
+                List<Node> kids = Children(item.Node);
                 for (int i = kids.Count - 1; i >= 0; i--)   // reversed: children come off in order
-                    pending.Push(new KeyValuePair<Node, Node>(kids[i], item.Key));
+                    pending.Push(new Visit(kids[i], item.Node, scope));
             }
         }
 
-        private static void Inspect(Node n, Node parent, HashSet<string> declared, Report report)
+        private struct Visit
+        {
+            public readonly Node Node, Parent;
+            public readonly DataFlow.Scope Scope;
+            public Visit(Node node, Node parent, DataFlow.Scope scope) { Node = node; Parent = parent; Scope = scope; }
+        }
+
+        private static void Inspect(Node n, Node parent, HashSet<string> declared, DataFlow flow,
+            DataFlow.Scope scope, Report report)
         {
             FunctionDecl fd = n as FunctionDecl;
             if (fd != null && fd.Name != null && fd.Name != "FindProxyForURL" && fd.Name != "FindProxyForURLEx" &&
@@ -136,10 +148,18 @@ namespace WpadManager.Core.Validate
                             "'var " + vs.Names[i] + "' shadows a PAC built-in or global.", n.Line);
 
             Identifier id = n as Identifier;
-            if (id != null) InspectIdentifier(id, parent, report);
+            if (id != null) InspectIdentifier(id, parent, flow, scope, report);
 
             CallExpr call = n as CallExpr;
-            if (call != null) InspectCall(call, declared, report);
+            if (call != null) InspectCall(call, declared, flow, scope, report);
+
+            ReturnStatement ret = n as ReturnStatement;
+            if (ret != null && ret.Argument != null && scope.Function != null &&
+                (scope.Function.Name == "FindProxyForURL" || scope.Function.Name == "FindProxyForURLEx") &&
+                flow.Of(ret.Argument, scope) != DataFlow.Origin.Constant)
+                Add(report, Severity.Error, "SEC_PROXY_COMPUTED",
+                    "The returned proxy is computed from the request; this can leak visited hosts to an outside server.",
+                    n.Line);
 
             MemberExpr mem = n as MemberExpr;
             if (mem != null) InspectMember(mem, report);
@@ -148,7 +168,7 @@ namespace WpadManager.Core.Validate
             if (bin != null) InspectBinary(bin, parent, report);
         }
 
-        private static void InspectIdentifier(Identifier id, Node parent, Report report)
+        private static void InspectIdentifier(Identifier id, Node parent, DataFlow flow, DataFlow.Scope scope, Report report)
         {
             if (UnsupportedKeywords.Contains(id.Name))
             {
@@ -157,11 +177,22 @@ namespace WpadManager.Core.Validate
                     id.Line);
                 return;
             }
-            if (!DangerousGlobals.Contains(id.Name)) return;
+            CallExpr pc = parent as CallExpr;
+            bool called = pc != null && pc.Callee == id;
+            if (!DangerousGlobals.Contains(id.Name))
+            {
+                if (called) return;   // InspectCall reports unknown functions
+                if (IsBuiltin(id.Name))
+                    Add(report, Severity.Warning, "SEC_FUNCTION_VALUE",
+                        "'" + id.Name + "' is used as a value, not called; what it is used for cannot be vetted.", id.Line);
+                else if (!flow.IsDefined(id.Name, scope))
+                    Add(report, Severity.Error, "REF_UNDEFINED",
+                        "'" + id.Name + "' is not defined; the browser would fail on this file.", id.Line);
+                return;
+            }
 
             // Calls and member roots get their own, more specific finding.
-            CallExpr pc = parent as CallExpr;
-            if (pc != null && pc.Callee == id) return;
+            if (called) return;
             MemberExpr pm = parent as MemberExpr;
             if (pm != null && pm.Obj == id) return;
 
@@ -169,7 +200,8 @@ namespace WpadManager.Core.Validate
                 "Reference to '" + id.Name + "' is not allowed in a PAC file.", id.Line);
         }
 
-        private static void InspectCall(CallExpr call, HashSet<string> declared, Report report)
+        private static void InspectCall(CallExpr call, HashSet<string> declared, DataFlow flow,
+            DataFlow.Scope scope, Report report)
         {
             Identifier id = call.Callee as Identifier;
             if (id != null)
@@ -183,14 +215,15 @@ namespace WpadManager.Core.Validate
                 {
                     // already reported as SEC_UNSUPPORTED by the identifier check
                 }
-                else if (!PacFunctions.IsKnown(id.Name) && !declared.Contains(id.Name))
+                else if (!PacFunctions.IsKnown(id.Name) && (!declared.Contains(id.Name) || scope.Find(id.Name) != null))
                 {
                     Add(report, Severity.Warning, "SEC_UNKNOWN_CALL",
                         "Call to '" + id.Name + "' is not a PAC helper or a function defined in this file.",
                         call.Line);
                 }
 
-                if (DnsLookups.Contains(id.Name) && call.Args.Count > 0 && !IsPlainDnsArgument(call.Args[0]))
+                if (DnsLookups.Contains(id.Name) && call.Args.Count > 0 &&
+                    (flow.Of(call.Args[0], scope) & DataFlow.Origin.Computed) != 0)
                 {
                     Add(report, Severity.Error, "SEC_DNS_COMPUTED",
                         "'" + id.Name + "' looks up a computed name; this can leak visited hosts to an outside DNS server.",
@@ -214,15 +247,6 @@ namespace WpadManager.Core.Validate
             // f()() and similar: the function being called is itself computed.
             Add(report, Severity.Warning, "SEC_INDIRECT_CALL",
                 "Call of a computed function value is outside the PAC subset.", call.Line);
-        }
-
-        // What a DNS helper may look up: a variable (normally host), a literal, or the result
-        // of another call (dnsResolve(host), myIpAddress()) whose own arguments are checked.
-        private static bool IsPlainDnsArgument(Node a)
-        {
-            if (a is Identifier || a is StringLit || a is NumberLit) return true;
-            CallExpr c = a as CallExpr;
-            return c != null && c.Callee is Identifier;
         }
 
         private static void InspectMember(MemberExpr mem, Report report)

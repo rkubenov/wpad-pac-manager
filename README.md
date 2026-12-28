@@ -30,7 +30,8 @@ rules visible, checks them, and keeps a per-file history so changes are safe and
 - Condition & action **builder** — type a domain, URL pattern, subnet or proxy; the
   PAC expression is generated for you (and stays hand-editable).
 - **Validation** in three passes: security (forbids `eval`/`Function`/host objects,
-  prototype-chain escapes, redefinition of PAC built-ins, DNS lookups of computed names,
+  prototype-chain escapes, redefinition of PAC built-ins, DNS lookups and proxies computed from
+  the request (values are followed through variables and helper functions), undefined names,
   unknown calls and JS constructs the parser cannot vet), structure (unknown functions with
   suggestions, argument counts, IP/mask, port ranges, unreachable code), and **shadowing**
   (unreachable / duplicate / conflicting rules). Every write — save, export, restore from
@@ -40,7 +41,7 @@ rules visible, checks them, and keeps a per-file history so changes are safe and
 - **Simulator** — three-valued (true / false / unknown) evaluation of a URL against the
   rules, with a per-rule trace. No JavaScript executed, no network needed.
 - **DNS check** — resolve the domains used in rules to spot stale entries (in the background).
-- **Per-file version history** with restore; **multiple files open at once** without re-importing.
+- **Per-file version history** with restore (shows what will change and asks first); **multiple files open at once** without re-importing.
   Histories live in a `history` folder next to the `.exe` (Settings → History folder to pick
   another, e.g. one shared by the admins) — deliberately **not** next to the PAC file, whose
   folder is usually the web server's, where anyone could download old rules and admin names.
@@ -67,7 +68,7 @@ version history next to the `.exe`):
 WpadManager.exe
 ```
 
-Then **Import .pac/.dat** (try [`examples/sample.pac`](examples/sample.pac)), edit rules,
+Then **Import…** a `.pac`/`.dat` file (try [`examples/sample.pac`](examples/sample.pac)), edit rules,
 press **Check**, and **Save to file**.
 
 ### Command line
@@ -130,7 +131,7 @@ import/export is lossless.
 | `src/WpadManager.Core/Storage`   | JSON store: versions, audit, workspace |
 | `src/WpadManager.Core/Resolve`   | DNS check of rule domains |
 | `src/WpadManager.App`            | WinForms GUI, dialogs, CLI, i18n, entry point |
-| `tests/WpadManager.Tests`        | Test suite (113 checks) |
+| `tests/WpadManager.Tests`        | Test suite (Core only) |
 | `build/build.ps1`                | Build script |
 
 ## Data storage

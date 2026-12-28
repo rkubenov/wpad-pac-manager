@@ -385,6 +385,56 @@ namespace WpadManager.App
         }
     }
 
+    // Confirms a restore: which version, which file it overwrites and which lines change.
+    internal class RestoreForm : Form
+    {
+        public RestoreForm(VersionEntry version, string file, bool unsavedEdits, System.Collections.Generic.List<string> diff)
+        {
+            Text = L.T("Восстановить версию?", "Restore version?");
+            ClientSize = new Size(760, 480);
+            MinimumSize = new Size(560, 360);
+            StartPosition = FormStartPosition.CenterParent;
+            MinimizeBox = false;
+
+            TextBox changes = new TextBox();
+            changes.Multiline = true; changes.ReadOnly = true; changes.WordWrap = false;
+            changes.ScrollBars = ScrollBars.Both;
+            changes.Font = new Font(FontFamily.GenericMonospace, 9f);
+            changes.Dock = DockStyle.Fill;
+            changes.Text = diff.Count == 0
+                ? L.T("Отличий нет: правила совпадают с текущими.", "No differences: the rules are the same as now.")
+                : string.Join("\r\n", diff.ToArray());
+
+            Label head = new Label();
+            head.Dock = DockStyle.Top;
+            head.Height = 104;
+            head.Padding = new Padding(10, 10, 10, 4);
+            head.UseMnemonic = false;
+            head.Text = L.T("Версия: ", "Version: ") + version.Timestamp + "  " + version.Author + "  " + version.Note + "\n" +
+                L.T("Будет перезаписан файл: ", "This file will be overwritten: ") + file + "\n" +
+                (unsavedEdits ? L.T("Ваши несохранённые правки попадут в историю отдельной версией.",
+                    "Your unsaved edits will be kept in the history as a version of their own.") + "\n" : "") +
+                L.T("Что изменится («-» исчезнет, «+» появится):", "What changes (“-” goes away, “+” appears):");
+
+            Panel bottom = new Panel(); bottom.Dock = DockStyle.Bottom; bottom.Height = 46;
+            bottom.Width = ClientSize.Width;   // the right-anchored buttons are placed against this
+            Button ok = new Button(); ok.Text = L.T("Восстановить и перезаписать файл", "Restore and overwrite the file");
+            ok.DialogResult = DialogResult.OK;
+            ok.SetBounds(bottom.Width - 354, 9, 240, 28);
+            Button cancel = new Button(); cancel.Text = L.T("Отмена", "Cancel"); cancel.DialogResult = DialogResult.Cancel;
+            cancel.SetBounds(bottom.Width - 104, 9, 94, 28);
+            ok.Anchor = cancel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            bottom.Controls.Add(ok); bottom.Controls.Add(cancel);
+
+            Controls.Add(changes);   // the Fill control first, so the others are docked before it
+            Controls.Add(head);
+            Controls.Add(bottom);
+            CancelButton = cancel;
+            ActiveControl = cancel;   // Enter must not overwrite the live file by accident
+            Theme.Apply(this);
+        }
+    }
+
     // History / rollback dialog (newest first).
     internal class HistoryForm : Form
     {

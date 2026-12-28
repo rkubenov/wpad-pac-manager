@@ -31,6 +31,8 @@ namespace WpadManager.Core.Parser
             try
             {
                 prog = JsParser.ParseSource(source);
+                string renamed = ParamNames.Normalize(source, prog);
+                if (renamed != source) { source = renamed; prog = JsParser.ParseSource(source); }
             }
             catch (ParseError pe)
             {
