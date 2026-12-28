@@ -375,14 +375,23 @@ namespace WpadManager.App
                 sb.AppendLine("  " + who + "  [" + s.Result + "]  " + s.Reason);
             }
             sb.AppendLine();
+            if (r.Error != null)
+            {
+                sb.AppendLine("⚠ " + L.T("Файл завершится с ошибкой: ", "The file fails: ") + r.Error);
+                sb.AppendLine(L.T("Браузер тогда не использует файл и обычно подключается напрямую.",
+                    "The browser then ignores the file and usually connects directly."));
+                _result.Text = sb.ToString();
+                return;
+            }
             sb.AppendLine(r.Matched != null
                 ? ("➤ " + L.T("Сработало правило ", "Matched rule ") + r.Matched.Order)
+                : r.CodeLine > 0 ? ("➤ " + L.T("Сработал код в строке ", "Matched code on line ") + r.CodeLine)
                 : ("➤ " + L.T("Сработало: <по умолчанию>", "Matched: <default>")));
             sb.AppendLine("➤ " + L.T("Прокси: ", "Proxy: ") + r.ActionString());
             if (r.HasIndeterminateBeforeMatch)
                 sb.AppendLine("\n⚠ " + L.T(
-                    "Более раннее правило неопределимо (нет IP клиента / DNS / время) — в реальной сети результат может отличаться. Укажите IP клиента, если используются правила по подсети.",
-                    "An earlier rule is indeterminate (no client IP / DNS / time) — the real network result may differ. Provide the client IP if subnet rules are used."));
+                    "Есть правило или код, результат которых здесь неизвестен (нет IP клиента / DNS / время), — в реальной сети результат может отличаться. Укажите IP клиента, если используются правила по подсети.",
+                    "Some rule or code is indeterminate (no client IP / DNS / time) — the real network result may differ. Provide the client IP if subnet rules are used."));
             _result.Text = sb.ToString();
         }
     }

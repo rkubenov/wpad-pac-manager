@@ -34,7 +34,7 @@ namespace WpadManager.Core.Parser
             "throw", "with", "class", "const", "let", "yield", "await", "export",
             "debugger", "super", "extends", "function", "else", "arguments" }, StringComparer.Ordinal);
 
-        private bool _sawUnsupported;
+        private readonly List<int> _unsupported = new List<int>();   // where they were seen
 
         public JsParser(List<Token> tokens) { _t = tokens; _p = 0; }
 
@@ -102,6 +102,7 @@ namespace WpadManager.Core.Parser
                 Node n = ParseStatement();
                 if (n != null) prog.Body.Add(n);
             }
+            prog.Unsupported = _unsupported;
             prog.End = Cur.End;
             prog.EndLine = Cur.Line;
             return prog;
@@ -133,7 +134,7 @@ namespace WpadManager.Core.Parser
         private void EndStatement(Node s)
         {
             if (IsPunc(";")) { Token sc = Next(); s.End = sc.End; s.EndLine = sc.Line; }
-            else if (!IsPunc("}") && !AtEof && Cur.Line == PrevToken().Line && !_sawUnsupported)
+            else if (!IsPunc("}") && !AtEof && Cur.Line == PrevToken().Line && _unsupported.Count == 0)
                 throw new ParseError("Expected ';' but found '" + Cur.Text + "'", Cur.Start, Cur.Line);
         }
 
@@ -272,6 +273,7 @@ namespace WpadManager.Core.Parser
             if (Cur.Kind == TokKind.Ident && Cur.Line == kw.Line)
                 throw new ParseError("Labels are not supported", Cur.Start, Cur.Line);
             JumpStatement s = new JumpStatement();
+            s.IsBreak = kw.Text == "break";
             s.Start = kw.Start; s.Line = kw.Line; s.End = kw.End; s.EndLine = kw.Line;
             EndStatement(s);
             return s;
@@ -574,7 +576,7 @@ namespace WpadManager.Core.Parser
             {
                 Next();
                 Identifier id = new Identifier();
-                if (UnsupportedKeywords.Contains(t.Text)) _sawUnsupported = true;
+                if (UnsupportedKeywords.Contains(t.Text)) _unsupported.Add(t.Start);
                 id.Name = t.Text; id.Start = t.Start; id.End = t.End; id.Line = t.Line; id.EndLine = t.Line;
                 return id;
             }

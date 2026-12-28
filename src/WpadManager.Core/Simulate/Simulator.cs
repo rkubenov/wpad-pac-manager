@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
+using System.Threading;
 using WpadManager.Core.Analyze;
+using WpadManager.Core.Generator;
 using WpadManager.Core.Model;
+using WpadManager.Core.Parser;
 
 namespace WpadManager.Core.Simulate
 {
@@ -28,7 +30,7 @@ namespace WpadManager.Core.Simulate
 
     public class SimStep
     {
-        public int Order;
+        public int Order;       // -1 = code of the file that is not a rule
         public string RuleId;
         public Tri Result;
         public string Reason;
@@ -36,10 +38,12 @@ namespace WpadManager.Core.Simulate
 
     public class SimResult
     {
-        public Rule Matched;                 // the first rule that fired (null => default used)
+        public Rule Matched;                 // the first rule that fired
+        public int CodeLine;                 // > 0: the action was returned by preserved code on this line
         public List<ProxyEntry> Action;      // the action that would be returned
         public bool UsedDefault;
-        public bool HasIndeterminateBeforeMatch; // an earlier rule could match at runtime
+        public string Error;                 // the file fails in the browser: there is no action
+        public bool HasIndeterminateBeforeMatch; // an earlier rule or code could decide at runtime
         public List<SimStep> Trace = new List<SimStep>();
 
         public string ActionString()
@@ -48,394 +52,215 @@ namespace WpadManager.Core.Simulate
         }
     }
 
-    // Deterministic, dependency-free PAC evaluation. Walks rules in order, evaluates
-    // each condition with the host/url predicates we can decide locally, and returns
-    // the first definite match plus a full per-rule trace explaining why others were
-    // skipped. No JavaScript is executed.
+    // Deterministic, dependency-free PAC evaluation. Walks the rules and the preserved code
+    // between them in the order they are written to the file, evaluates each for this request
+    // (see CodeRunner) and returns the first definite result, plus a trace that explains why
+    // the others were skipped. No JavaScript engine is involved.
     public static class Simulator
     {
+        private const int StackSize = 32 * 1024 * 1024;   // nested code is evaluated recursively
+
         public static SimResult Run(RuleSet rs, SimInput input)
         {
-            SimResult res = new SimResult();
-            if (rs == null) { res.Action = new List<ProxyEntry>(); res.UsedDefault = true; return res; }
-
-            HashSet<string> ruleIds = new HashSet<string>();
-            for (int i = 0; i < rs.Rules.Count; i++) if (rs.Rules[i].Id != null) ruleIds.Add(rs.Rules[i].Id);
-
-            SimVariables vars = new SimVariables();
-            for (int i = 0; i < rs.Rules.Count; i++)
+            if (rs == null)
             {
-                Rule r = rs.Rules[i];
-                // Preserved code that sits in front of this rule runs first. We cannot evaluate
-                // it, but we do follow what it assigns to the variables the rules look at.
-                for (int u = 0; u < rs.Unparsed.Count; u++)
-                    if (r.Id != null && rs.Unparsed[u].BeforeRuleId == r.Id)
-                    {
-                        TraceUnparsed(rs.Unparsed[u], res);
-                        if (Assignments.RunsBetweenRules(rs.Unparsed[u])) vars.Run(rs.Unparsed[u]);
-                    }
+                SimResult none = new SimResult();
+                none.Action = new List<ProxyEntry>();
+                none.UsedDefault = true;
+                return none;
+            }
+            Walk walk = new Walk(rs, input);
+            Exception failure = null;
+            Thread thread = new Thread(delegate()
+            {
+                try { walk.Go(); }
+                catch (Exception e) { failure = e; }
+            }, StackSize);
+            thread.Start();
+            thread.Join();
+            return failure == null ? walk.Result : walk.GiveUp(failure.Message);
+        }
 
-                SimStep step = new SimStep();
-                step.Order = r.Order;
-                step.RuleId = r.Id;
+        private sealed class Walk
+        {
+            public readonly SimResult Result = new SimResult();
+            private readonly RuleSet _rs;
+            private readonly CodeRunner _code;
+            private readonly Dictionary<UnparsedBlock, Program> _parsed = new Dictionary<UnparsedBlock, Program>();
+            // What the functions of the file assign: a call that cannot be followed may do it.
+            private readonly HashSet<string> _byFunctions = new HashSet<string>(StringComparer.Ordinal);
+            private readonly HashSet<string> _byInnerFunctions = new HashSet<string>(StringComparer.Ordinal);
 
-                if (!r.Enabled)
+            public Walk(RuleSet rs, SimInput input) { _rs = rs; _code = new CodeRunner(input); }
+
+            public void Go()
+            {
+                if (_rs.Rules.Count == 0 && _rs.Unparsed.Count == 1 && _rs.Unparsed[0].Reason == "No FindProxyForURL function")
                 {
-                    step.Result = Tri.False;
-                    step.Reason = "disabled; skipped";
-                    res.Trace.Add(step);
-                    continue;
+                    Note(null, Tri.Unknown, "the file has no FindProxyForURL function; not evaluated");
+                    UseDefault();
+                    return;
+                }
+                Prepare(true);
+                Prepare(false);
+                foreach (UnparsedBlock ub in _rs.Unparsed)
+                    if (IsTopLevel(ub) && RunBlock(ub, true)) return;
+                foreach (KeyValuePair<UnparsedBlock, Program> code in _parsed)
+                {
+                    bool topLevel = IsTopLevel(code.Key);
+                    if (code.Value != null) _code.StartRequest(code.Value, topLevel);
+                    if (code.Value == null || code.Value.Unsupported.Count > 0)
+                        foreach (string name in Assignments.NamesIn(code.Key)) _code.MarkChanged(name);
                 }
 
-                Tri t = Eval(r.Condition, input, vars);
-                step.Result = t;
-
-                if (t == Tri.True)
+                HashSet<string> ruleIds = new HashSet<string>();
+                foreach (Rule r in _rs.Rules) if (r.Id != null) ruleIds.Add(r.Id);
+                foreach (Rule r in _rs.Rules)
                 {
-                    step.Reason = "matched";
-                    res.Trace.Add(step);
-                    res.Matched = r;
-                    res.Action = r.Action;
-                    return res;
+                    foreach (UnparsedBlock ub in _rs.Unparsed)
+                        if (r.Id != null && ub.BeforeRuleId == r.Id && Assignments.RunsBetweenRules(ub) && RunBlock(ub, false)) return;
+                    if (RunRule(r)) return;
                 }
-                if (t == Tri.Unknown)
+                foreach (UnparsedBlock ub in _rs.Unparsed)
+                    if ((ub.BeforeRuleId == null || !ruleIds.Contains(ub.BeforeRuleId)) &&
+                        Assignments.RunsBetweenRules(ub) && RunBlock(ub, false)) return;
+                UseDefault();
+            }
+
+            // A mistake in this program, not in the file: say so instead of giving an answer.
+            public SimResult GiveUp(string why)
+            {
+                Note(null, Tri.Unknown, "the simulation failed: " + why);
+                UseDefault();
+                return Result;
+            }
+
+            private void UseDefault()
+            {
+                Result.UsedDefault = true;
+                Result.Action = _rs.DefaultAction;
+            }
+
+            private static bool IsTopLevel(UnparsedBlock ub)
+            {
+                return ub.Reason != null && ub.Reason.StartsWith("Top-level", StringComparison.Ordinal);
+            }
+
+            // Functions and variables exist before anything runs, wherever they are declared.
+            private void Prepare(bool topLevel)
+            {
+                foreach (UnparsedBlock ub in _rs.Unparsed)
                 {
-                    step.Reason = "indeterminate (depends on live DNS, time or code that is not evaluated); could match at runtime";
-                    res.HasIndeterminateBeforeMatch = true;
+                    if (ub.RawText == null || IsTopLevel(ub) != topLevel) continue;
+                    Program p = Parse(ub.RawText);
+                    _parsed[ub] = p;
+                    if (p == null) continue;
+                    _code.Prepare(p, topLevel);
+                    foreach (Node n in p.Body)
+                        if (n is FunctionDecl) (topLevel ? _byFunctions : _byInnerFunctions).UnionWith(Assignments.NamesIn(ub));
                 }
-                else
+            }
+
+            private static Program Parse(string code)
+            {
+                try { return JsParser.ParseSource(code); }
+                catch (ParseError) { return null; }
+                catch (LexError) { return null; }
+            }
+
+            // true = this decides the request
+            private bool RunBlock(UnparsedBlock ub, bool topLevel)
+            {
+                if (ub.RawText == null) return false;
+                CodeRunner.Outcome o;
+                Program p = _parsed[ub];
+                if (p != null) o = _code.Run(p, topLevel);
+                else { o = new CodeRunner.Outcome(); o.GoesOn = true; o.NotEvaluated = "it cannot be read"; }
+
+                string who = "code on line " + ub.SourceLineStart;
+                if (o.NotEvaluated != null || (topLevel && o.Returned != null))
                 {
-                    step.Reason = "condition false";
+                    _code.Forget(Assignments.NamesIn(ub), topLevel);
+                    ForgetFunctions();
+                    Note(null, Tri.Unknown, who + " is not evaluated: " + (o.NotEvaluated ?? "return outside a function"));
+                    return false;
                 }
-                res.Trace.Add(step);
-            }
-
-            for (int u = 0; u < rs.Unparsed.Count; u++)
-            {
-                UnparsedBlock ub = rs.Unparsed[u];
-                if (ub.BeforeRuleId == null || !ruleIds.Contains(ub.BeforeRuleId)) TraceUnparsed(ub, res);
-            }
-
-            res.UsedDefault = true;
-            res.Action = rs.DefaultAction;
-            return res;
-        }
-
-        // An in-body statement the recognizer could not model: if it can return, the real
-        // result may come from it, so everything after it is only a best guess.
-        private static void TraceUnparsed(UnparsedBlock ub, SimResult res)
-        {
-            if (!Assignments.RunsBetweenRules(ub)) return;
-            if (ub.RawText.IndexOf("return", StringComparison.Ordinal) < 0) return;
-            SimStep step = new SimStep();
-            step.Order = -1;
-            step.Result = Tri.Unknown;
-            step.Reason = "preserved code (line " + ub.SourceLineStart + ") may return first; not evaluated";
-            res.Trace.Add(step);
-            res.HasIndeterminateBeforeMatch = true;
-        }
-
-        // ---- tri-state condition evaluation ----
-
-        private static Tri Eval(Condition c, SimInput input, SimVariables vars)
-        {
-            if (c == null) return Tri.False;
-
-            Tri val;
-            if (c.Kind == ConditionKind.Composite)
-            {
-                if (c.Op == CompositeOp.And) val = EvalAnd(c.Children, input, vars);
-                else val = EvalOr(c.Children, input, vars);
-            }
-            else
-            {
-                val = EvalLeaf(c, input, vars.Resolve(c.Subject));
-            }
-
-            if (c.Negate) val = Not(val);
-            return val;
-        }
-
-        private static Tri EvalAnd(List<Condition> kids, SimInput input, SimVariables vars)
-        {
-            if (kids == null || kids.Count == 0) return Tri.False;
-            bool anyUnknown = false;
-            for (int i = 0; i < kids.Count; i++)
-            {
-                Tri t = Eval(kids[i], input, vars);
-                if (t == Tri.False) return Tri.False;   // short-circuit
-                if (t == Tri.Unknown) anyUnknown = true;
-            }
-            return anyUnknown ? Tri.Unknown : Tri.True;
-        }
-
-        private static Tri EvalOr(List<Condition> kids, SimInput input, SimVariables vars)
-        {
-            if (kids == null || kids.Count == 0) return Tri.False;
-            bool anyUnknown = false;
-            for (int i = 0; i < kids.Count; i++)
-            {
-                Tri t = Eval(kids[i], input, vars);
-                if (t == Tri.True) return Tri.True;      // short-circuit
-                if (t == Tri.Unknown) anyUnknown = true;
-            }
-            return anyUnknown ? Tri.Unknown : Tri.False;
-        }
-
-        private static Tri Not(Tri t)
-        {
-            if (t == Tri.True) return Tri.False;
-            if (t == Tri.False) return Tri.True;
-            return Tri.Unknown;
-        }
-
-        // Semantics follow the reference PAC helpers (Chrome / Firefox): the browser passes
-        // the host in lower case and the URL with scheme and host lower-cased (path as is);
-        // dnsDomainIs, localHostOrDomainIs and shExpMatch compare case-sensitively.
-        // `subject` is what the predicate looks at, over the original host and url; null = unknown.
-        private static Tri EvalLeaf(Condition c, SimInput input, string subject)
-        {
-            string host = input.Host != null ? input.Host.ToLowerInvariant() : "";
-            string url = CanonicalUrl(input.Url);
-            string s;   // the value the predicate looks at (host, url, client IP, resolved IP)
-
-            switch (c.Fn)
-            {
-                case "isPlainHostName":
-                    if (!SubjectValue(subject, input, host, url, out s)) return Tri.Unknown;
-                    return B(s.IndexOf('.') < 0);
-
-                case "dnsDomainIs":
+                if (o.Error != null) return Fail(null, who, o.Error);
+                if (o.Returned == null)
                 {
-                    string d = Arg(c, 0);
-                    if (d == null || !SubjectValue(subject, input, host, url, out s)) return Tri.Unknown;
-                    return B(s.EndsWith(d, StringComparison.Ordinal));
+                    if (o.MayFail) Note(null, Tri.Unknown, who + " may fail (depends on live DNS or the client IP)");
+                    else if (ub.RawText.IndexOf("return", StringComparison.Ordinal) >= 0 && !(p.Body.Count == 1 && p.Body[0] is FunctionDecl))
+                        Note(null, Tri.False, who + " did not return");
+                    return false;
                 }
-
-                case "localHostOrDomainIs":
+                string action = o.Returned as string;
+                if (o.GoesOn || o.Returned is JsUnknown)
                 {
-                    // host == hostdom, or host is the leading part of hostdom up to a dot
-                    string hd = Arg(c, 0);
-                    if (hd == null || !SubjectValue(subject, input, host, url, out s)) return Tri.Unknown;
-                    return B(s == hd || hd.StartsWith(s + ".", StringComparison.Ordinal));
+                    Note(null, Tri.Unknown, who + (o.GoesOn ? " may return" + (action != null ? " \"" + action + "\"" : "")
+                        : " returns a value that is not known") + " (depends on live DNS, time or the client IP)");
+                    return false;
                 }
-
-                case "shExpMatch":
-                {
-                    string pat = Arg(c, 0);
-                    if (pat == null || !SubjectValue(subject, input, host, url, out s)) return Tri.Unknown;
-                    return B(Wildcard(s, pat));
-                }
-
-                case "isInNet":
-                    return EvalIsInNet(c, input, subject);
-
-                case "isInNetEx":
-                    return EvalIsInNetEx(c, input, subject);
-
-                case "isResolvable":
-                case "isResolvableEx":
-                {
-                    // An IP literal (or a supplied host IP) resolves; a name needs live DNS.
-                    byte[] ip;
-                    if (subject != "host") return Tri.Unknown;
-                    if (TryIp(host, out ip) || input.HostIp != null) return Tri.True;
-                    return input.AssumeResolvable ? Tri.True : Tri.Unknown;
-                }
-
-                case "weekdayRange":
-                    return EvalWeekday(c, input);
-
-                case "dateRange":
-                case "timeRange":
-                    // Fully simulating date/time ranges is out of scope; mark indeterminate.
-                    return Tri.Unknown;
-
-                default:
-                    return Tri.Unknown; // unknown predicate: can't decide
-            }
-        }
-
-        private static Tri EvalIsInNet(Condition c, SimInput input, string subject)
-        {
-            byte[] ip = ResolveIpFor(subject, input);
-            if (ip == null) return Tri.Unknown;
-            byte[] net, mask;
-            if (!TryIp(Arg(c, 0), out net)) return Tri.Unknown;
-            if (!TryIp(Arg(c, 1), out mask)) return Tri.Unknown;
-            uint m = U(mask);
-            return B((U(ip) & m) == (U(net) & m));
-        }
-
-        private static Tri EvalIsInNetEx(Condition c, SimInput input, string subject)
-        {
-            byte[] ip = ResolveIpFor(subject, input);
-            if (ip == null) return Tri.Unknown;
-            string cidr = Arg(c, 0);
-            if (cidr == null) return Tri.Unknown;
-            int slash = cidr.IndexOf('/');
-            if (slash < 0) return Tri.Unknown;
-            byte[] net;
-            if (!TryIp(cidr.Substring(0, slash), out net)) return Tri.Unknown; // IPv6 unsupported here
-            int prefix;
-            if (!int.TryParse(cidr.Substring(slash + 1), out prefix) || prefix < 0 || prefix > 32)
-                return Tri.Unknown;
-            uint m = prefix == 0 ? 0u : (0xFFFFFFFFu << (32 - prefix));
-            return B((U(ip) & m) == (U(net) & m));
-        }
-
-        private static Tri EvalWeekday(Condition c, SimInput input)
-        {
-            if (input.Now == null) return Tri.Unknown;
-            string[] days = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
-            DateTime now = input.Now.Value;
-            // optional trailing "GMT" switches to UTC
-            bool gmt = false;
-            int argc = c.Args != null ? c.Args.Count : 0;
-            if (argc > 0 && string.Equals(c.Args[argc - 1], "GMT", StringComparison.OrdinalIgnoreCase))
-            {
-                gmt = true; argc--;
-            }
-            if (gmt) now = now.ToUniversalTime();
-            int today = (int)now.DayOfWeek; // Sunday=0..Saturday=6
-
-            if (argc == 1)
-            {
-                int d1 = IndexOf(days, c.Args[0]);
-                if (d1 < 0) return Tri.Unknown;
-                return B(today == d1);
-            }
-            if (argc >= 2)
-            {
-                int d1 = IndexOf(days, c.Args[0]);
-                int d2 = IndexOf(days, c.Args[1]);
-                if (d1 < 0 || d2 < 0) return Tri.Unknown;
-                // inclusive range, wrapping around the week
-                if (d1 <= d2) return B(today >= d1 && today <= d2);
-                return B(today >= d1 || today <= d2);
-            }
-            return Tri.Unknown;
-        }
-
-        // ---- helpers ----
-
-        // Pick the IP a network test should run against: the client's own IP when the
-        // predicate's subject is myIpAddress()/myIpAddressEx(), the host's IP for host and
-        // dnsResolve(host); null (unknown) for anything else.
-        private static byte[] ResolveIpFor(string subject, SimInput input)
-        {
-            if (subject == "myIpAddress()" || subject == "myIpAddressEx()")
-            {
-                byte[] mip;
-                if (input.MyIp != null && TryIp(input.MyIp, out mip)) return mip;
-                return null; // client IP not supplied => indeterminate
-            }
-            if (subject != "host" && subject != "dnsResolve(host)" && subject != "dnsResolveEx(host)") return null;
-            return ResolveIp(input);
-        }
-
-        private static byte[] ResolveIp(SimInput input)
-        {
-            byte[] ip;
-            if (input.HostIp != null && TryIp(input.HostIp, out ip)) return ip;
-            if (input.Host != null && TryIp(input.Host, out ip)) return ip; // host is an IP literal
-            return null; // would require live DNS
-        }
-
-        private static bool TryIp(string s, out byte[] bytes)
-        {
-            bytes = null;
-            if (string.IsNullOrEmpty(s)) return false;
-            string[] parts = s.Split('.');
-            if (parts.Length != 4) return false;
-            byte[] b = new byte[4];
-            for (int i = 0; i < 4; i++)
-            {
-                int v;
-                if (!int.TryParse(parts[i], out v) || v < 0 || v > 255) return false;
-                b[i] = (byte)v;
-            }
-            bytes = b;
-            return true;
-        }
-
-        private static uint U(byte[] b)
-        {
-            return ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
-        }
-
-        private static int IndexOf(string[] arr, string v)
-        {
-            if (v == null) return -1;
-            for (int i = 0; i < arr.Length; i++)
-                if (string.Equals(arr[i], v, StringComparison.OrdinalIgnoreCase)) return i;
-            return -1;
-        }
-
-        private static string Arg(Condition c, int i)
-        {
-            if (c.Args == null || i >= c.Args.Count) return null;
-            return c.Args[i];
-        }
-
-        private static Tri B(bool b) { return b ? Tri.True : Tri.False; }
-
-        // What a predicate is applied to: host (or no subject), url, the client IP for
-        // myIpAddress(), the resolved IP for dnsResolve(host). False = unknown here (client IP
-        // not given, or a DNS lookup would be needed) — never guessed.
-        private static bool SubjectValue(string subj, SimInput input, string host, string url, out string value)
-        {
-            value = null;
-            if (subj == "host") { value = host; return true; }
-            if (subj == "url") { value = url; return true; }
-            if (subj == "url.toLowerCase()") { value = url.ToLowerInvariant(); return true; }
-            if (subj == "myIpAddress()" || subj == "myIpAddressEx()")
-            {
-                if (input.MyIp == null) return false;
-                value = input.MyIp.Trim();
+                if (action == null) return Fail(null, who, "FindProxyForURL does not return text");
+                if (o.MayFail) Result.HasIndeterminateBeforeMatch = true;
+                Note(null, Tri.True, who + " returned" + (o.MayFail ? ", but may fail (depends on live DNS or the client IP)" : ""));
+                Result.CodeLine = ub.SourceLineStart;
+                Result.Action = Model.ActionText.Parse(action);
                 return true;
             }
-            if (subj == "dnsResolve(host)" || subj == "dnsResolveEx(host)")
+
+            private bool RunRule(Rule r)
             {
-                byte[] ip;
-                if (TryIp(host, out ip)) { value = host; return true; }
-                if (input.HostIp != null) { value = input.HostIp.Trim(); return true; }
+                if (!r.Enabled) { Note(r, Tri.False, "disabled; skipped"); return false; }
+                Program p = Parse(PacGenerator.GenCondition(r.Condition));
+                ExpressionStatement test = p != null && p.Body.Count == 1 ? p.Body[0] as ExpressionStatement : null;
+                if (test == null)
+                {
+                    Note(r, Tri.Unknown, "the condition cannot be read");
+                    return false;
+                }
+                CodeRunner.Outcome o;
+                Tri t = _code.Test(test.Expr, out o);
+                if (o.Error != null) return Fail(r, "the condition", o.Error);
+                if (o.NotEvaluated != null) ForgetFunctions();
+                if (o.MayFail) Result.HasIndeterminateBeforeMatch = true;
+                if (t == Tri.True)
+                {
+                    Note(r, t, "matched");
+                    Result.Matched = r;
+                    Result.Action = r.Action;
+                    return true;
+                }
+                Note(r, t, o.NotEvaluated != null ? "indeterminate: " + o.NotEvaluated
+                    : t == Tri.Unknown ? "indeterminate (depends on live DNS, time or the client IP); could match at runtime"
+                    : o.MayFail ? "condition false, but may fail (depends on live DNS or the client IP)" : "condition false");
                 return false;
             }
-            return false;
-        }
 
-        // The URL as a browser hands it to FindProxyForURL: scheme and host lower-cased,
-        // the rest untouched.
-        internal static string CanonicalUrl(string url)
-        {
-            if (string.IsNullOrEmpty(url)) return "";
-            string u = url.Trim();
-            int scheme = u.IndexOf("://", StringComparison.Ordinal);
-            if (scheme < 0) return u;
-            int authEnd = u.IndexOfAny(new char[] { '/', '?', '#' }, scheme + 3);
-            if (authEnd < 0) authEnd = u.Length;
-            return u.Substring(0, authEnd).ToLowerInvariant() + u.Substring(authEnd);
-        }
-
-        // shExpMatch-style glob: '*' = any run, '?' = any single char. Case-sensitive, like
-        // the browsers' implementation (a RegExp without the i flag).
-        internal static bool Wildcard(string text, string pattern)
-        {
-            if (text == null) text = "";
-            if (pattern == null) return false;
-            string s = text;
-            string p = pattern;
-            int si = 0, pi = 0, star = -1, ss = 0;
-            while (si < s.Length)
+            private void ForgetFunctions()
             {
-                if (pi < p.Length && (p[pi] == '?' || p[pi] == s[si])) { si++; pi++; }
-                else if (pi < p.Length && p[pi] == '*') { star = pi; ss = si; pi++; }
-                else if (star != -1) { pi = star + 1; ss++; si = ss; }
-                else return false;
+                _code.Forget(_byFunctions, true);
+                _code.Forget(_byInnerFunctions, false);
             }
-            while (pi < p.Length && p[pi] == '*') pi++;
-            return pi == p.Length;
+
+            // The code throws: the browser gets no answer from the file.
+            private bool Fail(Rule r, string who, string why)
+            {
+                Result.Error = who + " fails: " + why;
+                Note(r, Tri.True, Result.Error);
+                Result.Action = new List<ProxyEntry>();
+                return true;
+            }
+
+            private void Note(Rule r, Tri result, string reason)
+            {
+                SimStep step = new SimStep();
+                step.Order = r != null ? r.Order : -1;
+                step.RuleId = r != null ? r.Id : null;
+                step.Result = result;
+                step.Reason = reason;
+                Result.Trace.Add(step);
+                if (result == Tri.Unknown) Result.HasIndeterminateBeforeMatch = true;
+            }
         }
     }
 }

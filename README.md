@@ -41,6 +41,8 @@ rules visible, checks them, and keeps a per-file history so changes are safe and
 - **Duplicate / overlap warning** when adding a rule already covered by an existing one.
 - **Simulator** — three-valued (true / false / unknown) evaluation of a URL against the
   rules, with a per-rule trace. No JavaScript executed, no network needed.
+  Code between the rules (functions, `for` loops, arrays, regular expressions) is evaluated too,
+  by a small built-in evaluator, not a JavaScript engine. What it cannot follow is reported as unknown.
 - **DNS check** — resolve the domains used in rules to spot stale entries (in the background).
 - **Per-file version history** with restore (shows what will change and asks first); **multiple files open at once** without re-importing.
   Histories live in a `history` folder next to the `.exe` (Settings → History folder to pick
@@ -136,7 +138,7 @@ import/export is lossless.
 | `src/WpadManager.Core/Model`     | Rule/action model, action parse/format, PAC functions |
 | `src/WpadManager.Core/Validate`  | Structural validation + import-time security gate |
 | `src/WpadManager.Core/Analyze`   | Shadowing / duplicate analysis |
-| `src/WpadManager.Core/Simulate`  | Three-valued simulator |
+| `src/WpadManager.Core/Simulate`  | Three-valued simulator, evaluator for the JavaScript subset |
 | `src/WpadManager.Core/Storage`   | JSON store: versions, audit, workspace |
 | `src/WpadManager.Core/Resolve`   | DNS check of rule domains |
 | `src/WpadManager.App`            | WinForms GUI, dialogs, CLI, i18n, entry point |
