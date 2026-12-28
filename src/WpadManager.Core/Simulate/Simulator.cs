@@ -35,6 +35,7 @@ namespace WpadManager.Core.Simulate
         public Tri Result;
         public bool Failed;     // the code throws here, so Result says nothing
         public string Reason;
+        public string Term;     // the part of the rule's condition that matched, when it has several
 
         // What the trace shows: the step, padded so that the results line up, and its result.
         public string Label()
@@ -233,6 +234,7 @@ namespace WpadManager.Core.Simulate
                 if (t == Tri.True)
                 {
                     Note(r, t, "matched");
+                    Result.Trace[Result.Trace.Count - 1].Term = MatchingTerm(r.Condition);
                     Result.Matched = r;
                     Result.Action = r.Action;
                     return true;
@@ -241,6 +243,22 @@ namespace WpadManager.Core.Simulate
                     : t == Tri.Unknown ? "indeterminate (depends on live DNS, time or the client IP); could match at runtime"
                     : o.MayFail ? "condition false, but may fail (depends on live DNS or the client IP)" : "condition false");
                 return false;
+            }
+
+            // The first part of "a || b || c" that is true. The rule has decided the request by
+            // now, so evaluating the parts again cannot change the answer.
+            private string MatchingTerm(Condition c)
+            {
+                if (c.Kind != ConditionKind.Composite || c.Op != CompositeOp.Or || c.Negate || c.Children == null) return null;
+                foreach (Condition child in c.Children)
+                {
+                    string text = PacGenerator.GenCondition(child);
+                    Program p = Parse(text);
+                    ExpressionStatement test = p != null && p.Body.Count == 1 ? p.Body[0] as ExpressionStatement : null;
+                    CodeRunner.Outcome o;
+                    if (test != null && _code.Test(test.Expr, out o) == Tri.True) return text;
+                }
+                return null;
             }
 
             private void ForgetFunctions()

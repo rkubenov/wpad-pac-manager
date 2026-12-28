@@ -28,8 +28,9 @@ rules visible, checks them, and keeps a per-file history so changes are safe and
   are marked in the table; double-click a problem in the list below to go to its rule.
 - Keyboard: `Enter` edit, `Space` on/off, `Delete` delete, `F5` check, `Ctrl+S` save to file, `Ctrl+O` import, `Ctrl+N` new file.
 - Editable **default action** (the final fall-through `return`).
-- Condition & action **builder** — type a domain, URL pattern, subnet or proxy; the
-  PAC expression is generated for you (and stays hand-editable).
+- **Rule editor** — the condition is a list of domains, patterns and subnets with its own
+  search; paste many at once, repeated ones are skipped. Proxies are chosen from the allowed
+  ones or typed. Any condition can also be edited as text; one with `&&` or `!` at its top always is.
 - **Validation** in three passes: security (forbids `eval`/`Function`/host objects,
   prototype-chain escapes, redefinition of PAC built-ins, DNS lookups and proxies computed from
   the request (values are followed through variables and helper functions), undefined names,
@@ -41,7 +42,7 @@ rules visible, checks them, and keeps a per-file history so changes are safe and
   with warnings or errors **cannot be saved, exported, written back by a history restore, or simulated**.
 - **Duplicate / overlap warning** when adding a rule already covered by an existing one.
 - **Simulator** — three-valued (true / false / unknown) evaluation of a URL against the
-  rules, with a per-rule trace. No JavaScript executed, no network needed.
+  rules: the answer first, then every rule with the reason, and a button that goes to the rule. No JavaScript executed, no network needed.
   Code between the rules (functions, `for` loops, arrays, regular expressions) is evaluated too,
   by a small built-in evaluator, not a JavaScript engine. What it cannot follow is reported as unknown.
 - **DNS check** — resolve the domains used in rules to spot stale entries (in the background).

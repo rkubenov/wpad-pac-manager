@@ -22,6 +22,30 @@ namespace WpadManager.Core.Model
             return list;
         }
 
+        // What a user typed: "host:port" (a PROXY), "SOCKS host:port", "DIRECT", or several with
+        // ';' between them. Null, and why, when it is not a usable address.
+        public static List<ProxyEntry> ParseTyped(string s, out string error)
+        {
+            error = null;
+            List<ProxyEntry> list = new List<ProxyEntry>();
+            foreach (string part in (s ?? "").Split(';'))
+            {
+                string t = part.Trim();
+                if (t.Length == 0) continue;
+                if (IndexOfWhitespace(t) < 0 && !t.Equals("DIRECT", StringComparison.OrdinalIgnoreCase)) t = "PROXY " + t;
+                ProxyEntry e = ParseEntry(t);
+                if (e.Kind != ProxyKind.Direct && (e.Port < 1 || e.Port > 65535 || string.IsNullOrEmpty(e.Host) ||
+                    e.Host.IndexOfAny(new char[] { ' ', '\t', '"', '\'', '\\', '/' }) >= 0))
+                    error = "Write host:port, such as proxy.example.com:3128: " + part.Trim();
+                else if (e.Kind == ProxyKind.Direct && !t.Equals("DIRECT", StringComparison.OrdinalIgnoreCase))
+                    error = "DIRECT has no address: " + part.Trim();
+                if (error != null) return null;
+                list.Add(e);
+            }
+            if (list.Count == 0) { error = "Choose a proxy or type host:port first."; return null; }
+            return list;
+        }
+
         private static ProxyEntry ParseEntry(string tok)
         {
             ProxyEntry e = new ProxyEntry();

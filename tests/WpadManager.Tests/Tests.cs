@@ -63,6 +63,8 @@ namespace WpadManager.Tests
             LoopChecks();
             Console.WriteLine("== Simulated code ==");
             SimulatedCodeChecks();
+            Console.WriteLine("== Condition as a list ==");
+            ConditionListChecks();
             Console.WriteLine("== Write gate ==");
             GateChecks();
             Console.WriteLine("== Allowed domains and proxies ==");
@@ -1543,6 +1545,71 @@ namespace WpadManager.Tests
             bool mapped = hit != null && map.TryGetValue(hit.Line, out order);
             Check(mapped, "line-map: finding's line is in the rule line map");
             Eq(1, order, "line-map: line resolves to rule order 1");
+        }
+
+        static Condition Cond(string text)
+        {
+            return PacImporter.Import("function FindProxyForURL(url, host) {\n if (" + text + ") return \"DIRECT\";\n return \"DIRECT\";\n}\n").RuleSet.Rules[0].Condition;
+        }
+
+        static string Term(TermType type, string value)
+        {
+            string error;
+            ConditionTerm t = ConditionList.Create(type, value, out error);
+            return t != null ? t.Key() : "error";
+        }
+
+        static void ConditionListChecks()
+        {
+            string[] same = {
+                "dnsDomainIs(host, \".a.com\")", "shExpMatch(host, \"*.a.com\")", "shExpMatch(url, \"http://a/*\")",
+                "isInNet(myIpAddress(), \"10.0.0.0\", \"255.0.0.0\")", "isInNet(host, \"10.1.0.0\", \"255.255.0.0\")",
+                "isInNet(host, \"10.1.0.0\", \"255.0.255.0\")", "isInNet(dnsResolve(host), \"10.1.0.0\", \"255.255.0.0\")",
+                "isInNet(myIpAddress(), \"10.1.0.0\", \"255.255.000.0\")", "isPlainHostName(host)", "!isPlainHostName(host)",
+                "localHostOrDomainIs(host, \"www.a.com\")", "dnsDomainIs(url, \".a.com\")", "shExpMatch(x, \"a\")",
+                "dnsDomainIs(host, \" a\\\"b \")", "timeRange(8, 17)", "dnsDomainIs(host, \".a.com\") && isPlainHostName(host)" };
+            string all = "";
+            foreach (string text in same)
+            {
+                Condition c = Cond(text);
+                List<ConditionTerm> terms = ConditionList.Read(c);
+                if (terms != null) Eq(PacGenerator.GenCondition(c), PacGenerator.GenCondition(ConditionList.Write(terms)), "list: written back as it was");
+                all += (all.Length > 0 ? " || " : "") + (text.Contains("&&") ? "(" + text + ")" : text);
+            }
+            List<ConditionTerm> list = ConditionList.Read(Cond(all));
+            Eq(same.Length, list.Count, "list: one line per part");
+            Eq(PacGenerator.GenCondition(Cond(all)), PacGenerator.GenCondition(ConditionList.Write(list)), "list: mixed condition written back as it was");
+            string types = "";
+            foreach (ConditionTerm t in list) types += (int)t.Type;
+            Eq("0123446656666066", types, "list: types");
+            Eq("10.0.0.0/8", list[3].Value, "list: subnet shown short");
+            Eq("10.1.0.0/255.0.255.0", list[5].Value, "list: unusual mask shown whole");
+            Check(ConditionList.Read(Cond("dnsDomainIs(host, \".a.com\") && isPlainHostName(host)")) == null, "list: AND is text");
+            Check(ConditionList.Read(Cond("!(isPlainHostName(host) || dnsDomainIs(host, \".a.com\"))")) == null, "list: negated list is text");
+            Eq("isInNet(myIpAddress(), \"10.0.0.5\", \"255.255.255.255\")", Term(TermType.ClientSubnet, " 10.0.0.5 "), "list: single address");
+            Eq("isInNet(host, \"10.0.0.0\", \"255.255.254.0\")", Term(TermType.SiteSubnet, "10.0.0.0/23"), "list: new subnet");
+            foreach (string bad in new string[] { "10.0.0/24", "10.0.0.0/33", "10.0.0.256/8", "010.0.0.0/8", "10.0.0.0/", "" })
+                Eq("error", Term(TermType.ClientSubnet, bad), "list: bad subnet " + bad);
+            foreach (string bad in new string[] { "*.a.com", "http://a.com", "a.com:80", "a b", "\"a.com\"" })
+                Eq("error", Term(TermType.Domain, bad), "list: bad domain " + bad);
+            Eq(3, ConditionList.Split(TermType.Domain, " a.com, b.com;\r\nc.com ").Length, "list: pasted values split");
+            Eq(1, ConditionList.Split(TermType.UrlPattern, "http://a/x,y;z*").Length, "list: pattern keeps its commas");
+
+            string error;
+            Eq("PROXY p.a.com:80; SOCKS s:1; DIRECT", ActionText.Format(ActionText.ParseTyped("p.a.com:80; socks s:1; direct", out error)), "typed action");
+            foreach (string bad in new string[] { "", "p.a.com", "FOO p:80", "p:0", "p:70000", "a b:80", "DIRECT x", "PROXY" })
+                Check(ActionText.ParseTyped(bad, out error) == null && error != null, "typed action refused: " + bad);
+
+            Eq("http://www.a.com/", WebAddress.Normalize(" WWW.a.com "), "address: scheme and slash added");
+            Eq("https://a.com/?Q=1", WebAddress.Normalize("https://A.com?Q=1"), "address: slash before the query");
+            Eq("http://a.com:81/P", WebAddress.Normalize("a.com:81/P"), "address: port and path kept");
+            Eq("a.com", WebAddress.HostOf("http://u@a.com:81/P@x"), "address: host");
+            Eq("", WebAddress.HostOf(WebAddress.Normalize("http://")), "address: no host");
+
+            RuleSet rs = PacImporter.Import("function FindProxyForURL(url, host) {\n if (dnsDomainIs(host, \".a.com\") || shExpMatch(host, \"*.b.com\")) return \"PROXY p:1\";\n return \"DIRECT\";\n}\n").RuleSet;
+            SimResult hit = Simulator.Run(rs, new SimInput("http://x.b.com/", "x.b.com"));
+            Eq("shExpMatch(host, \"*.b.com\")", hit.Trace[0].Term, "simulator: names the part that matched");
+            Eq("matched", hit.Trace[0].Reason, "simulator: reason unchanged");
         }
 
         static void WorkspaceChecks()

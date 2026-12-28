@@ -1212,12 +1212,10 @@ namespace WpadManager.App
         private void AddRule(object sender, EventArgs e)
         {
             if (!RequireDoc()) return;
-            using (RuleEditForm f = new RuleEditForm(null))
+            using (RuleEditForm f = new RuleEditForm(null, ProxyChoices()))
             {
                 if (f.ShowDialog(this) != DialogResult.OK) return;
-                string err;
-                Rule r = BuildRule(f.ConditionText, f.ActionTextValue, out err);
-                if (r == null) { WarnBuild(err); return; }
+                Rule r = f.Built;
 
                 // Duplicate / overlap guard: warn if the new rule is already covered by
                 // (or would shadow) an existing one, e.g. adding "test.example.com" when ".example.com" exists.
@@ -1254,16 +1252,12 @@ namespace WpadManager.App
                 return;
             }
             Rule cur = Current.Rules[i];
-            string condText = cur.Condition != null ? PacGenerator.GenConditionPretty(cur.Condition) : "";
-            using (RuleEditForm f = new RuleEditForm(cur, condText, ActionText.Format(cur.Action)))
+            using (RuleEditForm f = new RuleEditForm(cur, ProxyChoices()))
             {
                 if (f.ShowDialog(this) != DialogResult.OK) return;
-                string err;
-                Rule built = BuildRule(f.ConditionText, f.ActionTextValue, out err);
-                if (built == null) { WarnBuild(err); return; }
                 // keep identity/order/created; replace meaning.
-                cur.Condition = built.Condition;
-                cur.Action = built.Action;
+                cur.Condition = f.Built.Condition;
+                cur.Action = f.Built.Action;
                 cur.Comment = f.CommentText;
                 cur.Enabled = f.RuleEnabled;
                 cur.UpdatedAt = Iso.Now();
@@ -1392,14 +1386,32 @@ namespace WpadManager.App
             RunChecks(null, null);
         }
 
-        private void WarnBuild(string err)
+        // What the rule editor offers for the action: DIRECT, the allowed proxies, and those the
+        // file uses already, unless a list of allowed ones leaves them out.
+        private List<string> ProxyChoices()
         {
-            MessageBox.Show("Could not parse the condition/action: " + err,
-                "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            AllowedLists allowed = Allowed();
+            List<string> list = new List<string>();
+            list.Add("DIRECT");
+            foreach (string p in allowed.Proxies)
+            {
+                ProxyEntry e = ActionText.Parse("PROXY " + p)[0];
+                if (e.Port > 0) list.Add(ActionText.FormatEntry(e));   // an entry for any port is no address
+            }
+            List<ProxyEntry> used = new List<ProxyEntry>(Current.DefaultAction);
+            foreach (Rule r in Current.Rules) used.AddRange(r.Action);
+            HashSet<string> have = new HashSet<string>(list);
+            foreach (ProxyEntry e in used)
+            {
+                string text = ActionText.FormatEntry(e);
+                if (e.Kind != ProxyKind.Direct && e.Port > 0 && (allowed.Proxies.Count == 0 || allowed.AllowsProxy(e)) && have.Add(text))
+                    list.Add(text);
+            }
+            return list;
         }
 
         // Build a Rule from condition + action text by reusing the real parser.
-        private Rule BuildRule(string cond, string act, out string error)
+        internal static Rule BuildRule(string cond, string act, out string error)
         {
             error = null;
             if (string.IsNullOrEmpty(cond)) { error = "empty condition"; return null; }
@@ -1412,6 +1424,8 @@ namespace WpadManager.App
             PacImportResult res = PacImporter.Import(wrapped);
             if (!res.Ok) { error = "syntax (line " + res.SyntaxErrorLine + ")"; return null; }
             if (res.RuleSet.Rules.Count == 0) { error = "condition not recognized"; return null; }
+            // Text such as "a) return ...; if (b" would be more than one condition.
+            if (res.RuleSet.Rules.Count != 1 || res.RuleSet.Unparsed.Count > 0) { error = "it must be one condition"; return null; }
             return res.RuleSet.Rules[0];
         }
 
@@ -1697,6 +1711,11 @@ namespace WpadManager.App
             using (SimulateForm f = new SimulateForm(Current))
             {
                 f.ShowDialog(this);
+                if (f.GoTo < 0 || f.GoTo >= _grid.Rows.Count) return;
+                if (!_grid.Rows[f.GoTo].Visible) _search.Text = "";
+                SelectRow(f.GoTo);
+                SetStatus();
+                _grid.Focus();
             }
         }
 
