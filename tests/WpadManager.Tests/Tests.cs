@@ -796,6 +796,9 @@ namespace WpadManager.Tests
                 Check(Sim("", open[i], H, null).StartsWith("?"), "sim: not certain: " + open[i]);
 
             Eq("error", Sim("", "if (host.match(/xyz/)[0] == \"x\")" + P, H, null), "sim: reading from null is an error");
+            SimResult failed = Simulator.Run(PacImporter.Import(Fn("if (host.match(/xyz/)[0] == \"x\")" + P)).RuleSet, new SimInput("http://a/", "a"));
+            SimStep last = failed.Trace[failed.Trace.Count - 1];
+            Check(last.Failed && last.Label().EndsWith("[Error]"), "sim: the step that fails is marked as an error");
             Eq("error", Sim("", "return 5;", H, null), "sim: a result that is not text is an error");
             Eq("error", Sim("var t = null.x;", "return \"DIRECT\";", H, null), "sim: an error outside the function");
 
@@ -1429,7 +1432,6 @@ namespace WpadManager.Tests
                 ws.OpenFiles.Add("C:\\a\\one.dat");
                 ws.OpenFiles.Add("C:\\b\\two.pac");
                 ws.ActiveFile = "C:\\b\\two.pac";
-                ws.Language = "en";
                 ws.Theme = "dark";
                 ws.HistoryDir = "D:\\hist";
                 RuleStore.SaveWorkspace(tmp, ws);
@@ -1438,11 +1440,11 @@ namespace WpadManager.Tests
                 Eq(2, back.OpenFiles.Count, "workspace: two open files round-trip");
                 Check(back.OpenFiles.Contains("C:\\a\\one.dat"), "workspace: first file kept");
                 Eq("C:\\b\\two.pac", back.ActiveFile, "workspace: active file kept");
-                Eq("en", back.Language, "workspace: language kept");
                 Eq("dark", back.Theme, "workspace: theme kept");
                 Eq("D:\\hist", back.HistoryDir, "workspace: history folder kept");
 
-                // A workspace written before themes existed loads with no theme (=> "system").
+                // A workspace written before themes existed loads with no theme (=> "system"), and
+                // the language that versions up to 1.1.0 kept is ignored.
                 System.IO.File.WriteAllText(tmp, "{ \"OpenFiles\": [], \"Language\": \"ru\" }");
                 Check(RuleStore.LoadWorkspace(tmp).Theme == null, "workspace: old file has no theme");
             }

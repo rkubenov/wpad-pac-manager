@@ -88,7 +88,7 @@ namespace WpadManager.App
             for (int i = 0; i < r.Trace.Count; i++)
             {
                 SimStep s = r.Trace[i];
-                Console.WriteLine("  " + (s.Order >= 0 ? "rule " + s.Order : "code  ") + " [" + s.Result + "] " + s.Reason);
+                Console.WriteLine("  " + s.Label() + " " + s.Reason);
             }
             Console.WriteLine("---- result ----");
             if (r.Error != null)

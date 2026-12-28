@@ -33,7 +33,14 @@ namespace WpadManager.Core.Simulate
         public int Order;       // -1 = code of the file that is not a rule
         public string RuleId;
         public Tri Result;
+        public bool Failed;     // the code throws here, so Result says nothing
         public string Reason;
+
+        // What the trace shows: the step, padded so that the results line up, and its result.
+        public string Label()
+        {
+            return (Order >= 0 ? "rule " + Order : "code").PadRight(8) + "[" + (Failed ? "Error" : Result.ToString()) + "]";
+        }
     }
 
     public class SimResult
@@ -246,7 +253,8 @@ namespace WpadManager.Core.Simulate
             private bool Fail(Rule r, string who, string why)
             {
                 Result.Error = who + " fails: " + why;
-                Note(r, Tri.True, Result.Error);
+                Note(r, Tri.False, Result.Error);
+                Result.Trace[Result.Trace.Count - 1].Failed = true;
                 Result.Action = new List<ProxyEntry>();
                 return true;
             }
