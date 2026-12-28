@@ -145,7 +145,8 @@ import/export is lossless.
 
 Plain, human-readable JSON, created next to the app and next to each file:
 
-- `wpad-workspace.json` (next to the `.exe`) — open files, active file, UI language.
+- `wpad-workspace.json` (next to the `.exe`) — open files, active file, UI language. A file that
+  cannot be opened at startup stays in the list, marked ⚠; select it to try again.
 - `<name>.dat.history.json` (next to each file) — that file's version snapshots and audit log.
 
 These are git-ignored in this repo (they hold environment-specific data).
