@@ -24,6 +24,9 @@ namespace WpadManager.App
     {
         private readonly string _workspacePath;
         private readonly List<Store> _docs = new List<Store>();
+        // Files of the workspace that could not be opened (network folder offline, file locked
+        // or broken). They stay in the list, after the open ones, until the user removes them.
+        private readonly List<string> _unavailable = new List<string>();
         private readonly Dictionary<Store, FileState> _fileState = new Dictionary<Store, FileState>();
         private readonly List<string> _startupWarnings = new List<string>();
         private string _historyDir;   // where each file's history lives (Settings → History folder)
@@ -533,7 +536,11 @@ namespace WpadManager.App
             {
                 Store d = OpenDocument(ws.OpenFiles[i], false);
                 if (d != null) _docs.Add(d);
+                else if (!string.IsNullOrEmpty(ws.OpenFiles[i])) _unavailable.Add(ws.OpenFiles[i]);
             }
+            if (_unavailable.Count > 0)
+                _startupWarnings.Add(L.T("Неоткрывшиеся файлы остались в списке с пометкой ⚠. Чтобы попробовать снова, выберите файл в списке.",
+                    "Files that did not open stay in the list, marked ⚠. To try again, select the file in the list."));
             _active = _docs.Count > 0 ? 0 : -1;
             if (ws.ActiveFile != null)
                 for (int i = 0; i < _docs.Count; i++)
@@ -670,8 +677,14 @@ namespace WpadManager.App
 
         private void SaveWorkspace()
         {
+            // A file that has been opened since (import, "Open with…", a retry) is available again.
+            _unavailable.RemoveAll(delegate(string p)
+            {
+                return _docs.Exists(delegate(Store d) { return PathEq(d.SourcePath, p); });
+            });
             WorkspaceState ws = new WorkspaceState();
             for (int i = 0; i < _docs.Count; i++) ws.OpenFiles.Add(_docs[i].SourcePath);
+            ws.OpenFiles.AddRange(_unavailable);
             ws.ActiveFile = SourcePath;
             ws.Language = L.Code();
             ws.Theme = Theme.Code();
@@ -684,13 +697,40 @@ namespace WpadManager.App
         {
             if (_suppressSelect) return;
             int idx = _files.SelectedIndex;
-            if (idx < 0 || idx >= _docs.Count) return;
+            if (idx < 0) return;
+            if (idx >= _docs.Count)
+            {
+                // Not from inside the list's own event: this rebuilds the list.
+                string path = _unavailable[idx - _docs.Count];
+                BeginInvoke((MethodInvoker)delegate { RetryUnavailable(path); });
+                return;
+            }
             _active = idx;
             SaveWorkspace();
             UpdateTitle();
             RefreshGrid();
             SetStatus();
             RunChecks(null, null);
+        }
+
+        // A file marked ⚠ was selected: try to open it again; if that fails, offer to drop it.
+        private void RetryUnavailable(string path)
+        {
+            Store d = OpenDocument(path, true);   // reports why it failed
+            if (d != null)
+            {
+                _docs.Add(d);
+                _active = _docs.Count - 1;
+            }
+            else if (MessageBox.Show(this,
+                L.T("Убрать этот файл из списка?\n\n", "Remove this file from the list?\n\n") + path +
+                L.T("\n\nЕсли он недоступен временно, оставьте его: программа попробует открыть его снова.",
+                    "\n\nIf it is only temporarily unavailable, keep it: the program will try to open it again."),
+                L.T("Файл недоступен", "File unavailable"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                _unavailable.Remove(path);
+            SaveWorkspace();
+            RefreshAll();   // also puts the list back on the active file
         }
 
         private void CloseFile(object sender, EventArgs e)
@@ -756,6 +796,8 @@ namespace WpadManager.App
                 string name = string.IsNullOrEmpty(p) ? L.T("(без имени)", "(unnamed)") : Path.GetFileName(p);
                 _files.Items.Add(StateOf(_docs[i]).Dirty ? name + " *" : name);   // * = unsaved changes
             }
+            for (int i = 0; i < _unavailable.Count; i++)
+                _files.Items.Add("⚠ " + Path.GetFileName(_unavailable[i]));
             if (_active >= 0 && _active < _docs.Count) _files.SelectedIndex = _active;
             _suppressSelect = false;
             UpdateTitle();
@@ -798,14 +840,19 @@ namespace WpadManager.App
             if (Doc == null)
             {
                 _status.Text = L.T("Нет открытых файлов. Импортируйте .pac/.dat или создайте новый.",
-                    "No files open. Import a .pac/.dat or create a new one.");
+                    "No files open. Import a .pac/.dat or create a new one.") + UnavailableNote();
                 return;
             }
             _status.Text =
                 L.T("Файл: ", "File: ") + SourcePath +
                 L.T("   |   правил: ", "   |   rules: ") + Current.Rules.Count +
                 L.T("   |   версий: ", "   |   versions: ") + Doc.Versions.Count +
-                L.T("   |   открыто файлов: ", "   |   files open: ") + _docs.Count;
+                L.T("   |   открыто файлов: ", "   |   files open: ") + _docs.Count + UnavailableNote();
+        }
+
+        private string UnavailableNote()
+        {
+            return _unavailable.Count == 0 ? "" : L.T("   |   недоступно: ", "   |   unavailable: ") + _unavailable.Count;
         }
 
         private int SelectedRuleIndex()
