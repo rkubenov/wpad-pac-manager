@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using WpadManager.Core.Analyze;
 using WpadManager.Core.Model;
 
 namespace WpadManager.Core.Simulate
@@ -61,12 +62,18 @@ namespace WpadManager.Core.Simulate
             HashSet<string> ruleIds = new HashSet<string>();
             for (int i = 0; i < rs.Rules.Count; i++) if (rs.Rules[i].Id != null) ruleIds.Add(rs.Rules[i].Id);
 
+            SimVariables vars = new SimVariables();
             for (int i = 0; i < rs.Rules.Count; i++)
             {
                 Rule r = rs.Rules[i];
-                // Preserved code that sits in front of this rule runs first; we cannot evaluate it.
+                // Preserved code that sits in front of this rule runs first. We cannot evaluate
+                // it, but we do follow what it assigns to the variables the rules look at.
                 for (int u = 0; u < rs.Unparsed.Count; u++)
-                    if (r.Id != null && rs.Unparsed[u].BeforeRuleId == r.Id) TraceUnparsed(rs.Unparsed[u], res);
+                    if (r.Id != null && rs.Unparsed[u].BeforeRuleId == r.Id)
+                    {
+                        TraceUnparsed(rs.Unparsed[u], res);
+                        if (Assignments.RunsBetweenRules(rs.Unparsed[u])) vars.Run(rs.Unparsed[u]);
+                    }
 
                 SimStep step = new SimStep();
                 step.Order = r.Order;
@@ -80,7 +87,7 @@ namespace WpadManager.Core.Simulate
                     continue;
                 }
 
-                Tri t = Eval(r.Condition, input);
+                Tri t = Eval(r.Condition, input, vars);
                 step.Result = t;
 
                 if (t == Tri.True)
@@ -93,7 +100,7 @@ namespace WpadManager.Core.Simulate
                 }
                 if (t == Tri.Unknown)
                 {
-                    step.Reason = "indeterminate (depends on live DNS or time); could match at runtime";
+                    step.Reason = "indeterminate (depends on live DNS, time or code that is not evaluated); could match at runtime";
                     res.HasIndeterminateBeforeMatch = true;
                 }
                 else
@@ -118,9 +125,7 @@ namespace WpadManager.Core.Simulate
         // result may come from it, so everything after it is only a best guess.
         private static void TraceUnparsed(UnparsedBlock ub, SimResult res)
         {
-            if (ub.AfterDefault || ub.RawText == null) return;
-            if (ub.Reason != null && (ub.Reason.StartsWith("Top-level", StringComparison.Ordinal) ||
-                                      ub.Reason.StartsWith("Unreachable", StringComparison.Ordinal))) return;
+            if (!Assignments.RunsBetweenRules(ub)) return;
             if (ub.RawText.IndexOf("return", StringComparison.Ordinal) < 0) return;
             SimStep step = new SimStep();
             step.Order = -1;
@@ -132,45 +137,45 @@ namespace WpadManager.Core.Simulate
 
         // ---- tri-state condition evaluation ----
 
-        internal static Tri Eval(Condition c, SimInput input)
+        private static Tri Eval(Condition c, SimInput input, SimVariables vars)
         {
             if (c == null) return Tri.False;
 
             Tri val;
             if (c.Kind == ConditionKind.Composite)
             {
-                if (c.Op == CompositeOp.And) val = EvalAnd(c.Children, input);
-                else val = EvalOr(c.Children, input);
+                if (c.Op == CompositeOp.And) val = EvalAnd(c.Children, input, vars);
+                else val = EvalOr(c.Children, input, vars);
             }
             else
             {
-                val = EvalLeaf(c, input);
+                val = EvalLeaf(c, input, vars.Resolve(c.Subject));
             }
 
             if (c.Negate) val = Not(val);
             return val;
         }
 
-        private static Tri EvalAnd(List<Condition> kids, SimInput input)
+        private static Tri EvalAnd(List<Condition> kids, SimInput input, SimVariables vars)
         {
             if (kids == null || kids.Count == 0) return Tri.False;
             bool anyUnknown = false;
             for (int i = 0; i < kids.Count; i++)
             {
-                Tri t = Eval(kids[i], input);
+                Tri t = Eval(kids[i], input, vars);
                 if (t == Tri.False) return Tri.False;   // short-circuit
                 if (t == Tri.Unknown) anyUnknown = true;
             }
             return anyUnknown ? Tri.Unknown : Tri.True;
         }
 
-        private static Tri EvalOr(List<Condition> kids, SimInput input)
+        private static Tri EvalOr(List<Condition> kids, SimInput input, SimVariables vars)
         {
             if (kids == null || kids.Count == 0) return Tri.False;
             bool anyUnknown = false;
             for (int i = 0; i < kids.Count; i++)
             {
-                Tri t = Eval(kids[i], input);
+                Tri t = Eval(kids[i], input, vars);
                 if (t == Tri.True) return Tri.True;      // short-circuit
                 if (t == Tri.Unknown) anyUnknown = true;
             }
@@ -187,7 +192,8 @@ namespace WpadManager.Core.Simulate
         // Semantics follow the reference PAC helpers (Chrome / Firefox): the browser passes
         // the host in lower case and the URL with scheme and host lower-cased (path as is);
         // dnsDomainIs, localHostOrDomainIs and shExpMatch compare case-sensitively.
-        private static Tri EvalLeaf(Condition c, SimInput input)
+        // `subject` is what the predicate looks at, over the original host and url; null = unknown.
+        private static Tri EvalLeaf(Condition c, SimInput input, string subject)
         {
             string host = input.Host != null ? input.Host.ToLowerInvariant() : "";
             string url = CanonicalUrl(input.Url);
@@ -196,13 +202,13 @@ namespace WpadManager.Core.Simulate
             switch (c.Fn)
             {
                 case "isPlainHostName":
-                    if (!SubjectValue(c, input, host, url, out s)) return Tri.Unknown;
+                    if (!SubjectValue(subject, input, host, url, out s)) return Tri.Unknown;
                     return B(s.IndexOf('.') < 0);
 
                 case "dnsDomainIs":
                 {
                     string d = Arg(c, 0);
-                    if (d == null || !SubjectValue(c, input, host, url, out s)) return Tri.Unknown;
+                    if (d == null || !SubjectValue(subject, input, host, url, out s)) return Tri.Unknown;
                     return B(s.EndsWith(d, StringComparison.Ordinal));
                 }
 
@@ -210,28 +216,29 @@ namespace WpadManager.Core.Simulate
                 {
                     // host == hostdom, or host is the leading part of hostdom up to a dot
                     string hd = Arg(c, 0);
-                    if (hd == null || !SubjectValue(c, input, host, url, out s)) return Tri.Unknown;
+                    if (hd == null || !SubjectValue(subject, input, host, url, out s)) return Tri.Unknown;
                     return B(s == hd || hd.StartsWith(s + ".", StringComparison.Ordinal));
                 }
 
                 case "shExpMatch":
                 {
                     string pat = Arg(c, 0);
-                    if (pat == null || !SubjectValue(c, input, host, url, out s)) return Tri.Unknown;
+                    if (pat == null || !SubjectValue(subject, input, host, url, out s)) return Tri.Unknown;
                     return B(Wildcard(s, pat));
                 }
 
                 case "isInNet":
-                    return EvalIsInNet(c, input);
+                    return EvalIsInNet(c, input, subject);
 
                 case "isInNetEx":
-                    return EvalIsInNetEx(c, input);
+                    return EvalIsInNetEx(c, input, subject);
 
                 case "isResolvable":
                 case "isResolvableEx":
                 {
                     // An IP literal (or a supplied host IP) resolves; a name needs live DNS.
                     byte[] ip;
+                    if (subject != "host") return Tri.Unknown;
                     if (TryIp(host, out ip) || input.HostIp != null) return Tri.True;
                     return input.AssumeResolvable ? Tri.True : Tri.Unknown;
                 }
@@ -249,9 +256,9 @@ namespace WpadManager.Core.Simulate
             }
         }
 
-        private static Tri EvalIsInNet(Condition c, SimInput input)
+        private static Tri EvalIsInNet(Condition c, SimInput input, string subject)
         {
-            byte[] ip = ResolveIpFor(c, input);
+            byte[] ip = ResolveIpFor(subject, input);
             if (ip == null) return Tri.Unknown;
             byte[] net, mask;
             if (!TryIp(Arg(c, 0), out net)) return Tri.Unknown;
@@ -260,9 +267,9 @@ namespace WpadManager.Core.Simulate
             return B((U(ip) & m) == (U(net) & m));
         }
 
-        private static Tri EvalIsInNetEx(Condition c, SimInput input)
+        private static Tri EvalIsInNetEx(Condition c, SimInput input, string subject)
         {
-            byte[] ip = ResolveIpFor(c, input);
+            byte[] ip = ResolveIpFor(subject, input);
             if (ip == null) return Tri.Unknown;
             string cidr = Arg(c, 0);
             if (cidr == null) return Tri.Unknown;
@@ -313,16 +320,17 @@ namespace WpadManager.Core.Simulate
         // ---- helpers ----
 
         // Pick the IP a network test should run against: the client's own IP when the
-        // predicate's subject is myIpAddress()/myIpAddressEx(), otherwise the host's IP.
-        private static byte[] ResolveIpFor(Condition c, SimInput input)
+        // predicate's subject is myIpAddress()/myIpAddressEx(), the host's IP for host and
+        // dnsResolve(host); null (unknown) for anything else.
+        private static byte[] ResolveIpFor(string subject, SimInput input)
         {
-            if (c.Subject != null &&
-                c.Subject.IndexOf("myIpAddress", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (subject == "myIpAddress()" || subject == "myIpAddressEx()")
             {
                 byte[] mip;
                 if (input.MyIp != null && TryIp(input.MyIp, out mip)) return mip;
                 return null; // client IP not supplied => indeterminate
             }
+            if (subject != "host" && subject != "dnsResolve(host)" && subject != "dnsResolveEx(host)") return null;
             return ResolveIp(input);
         }
 
@@ -375,12 +383,12 @@ namespace WpadManager.Core.Simulate
         // What a predicate is applied to: host (or no subject), url, the client IP for
         // myIpAddress(), the resolved IP for dnsResolve(host). False = unknown here (client IP
         // not given, or a DNS lookup would be needed) — never guessed.
-        private static bool SubjectValue(Condition c, SimInput input, string host, string url, out string value)
+        private static bool SubjectValue(string subj, SimInput input, string host, string url, out string value)
         {
             value = null;
-            string subj = c.Subject != null ? c.Subject.Replace(" ", "") : null;
-            if (subj == null || subj == "host") { value = host; return true; }
+            if (subj == "host") { value = host; return true; }
             if (subj == "url") { value = url; return true; }
+            if (subj == "url.toLowerCase()") { value = url.ToLowerInvariant(); return true; }
             if (subj == "myIpAddress()" || subj == "myIpAddressEx()")
             {
                 if (input.MyIp == null) return false;

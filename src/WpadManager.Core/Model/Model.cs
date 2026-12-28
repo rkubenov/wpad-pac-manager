@@ -24,6 +24,17 @@ namespace WpadManager.Core.Model
             "isInNetEx", "isResolvableEx"
         };
 
+        // String methods a PAC file may call on host, url or text of its own. They only read
+        // the string. Limited to the oldest JavaScript, which every PAC engine has.
+        private static readonly HashSet<string> StringMethods = new HashSet<string>(new string[] {
+            "toLowerCase", "toUpperCase", "substring", "substr", "slice", "indexOf", "lastIndexOf",
+            "charAt", "charCodeAt", "split" }, StringComparer.Ordinal);
+
+        public static bool IsStringMethod(string name)
+        {
+            return name != null && StringMethods.Contains(name);
+        }
+
         public static bool IsKnown(string name)
         {
             if (name == null) return false;

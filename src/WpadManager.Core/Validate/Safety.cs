@@ -148,7 +148,7 @@ namespace WpadManager.Core.Validate
                             "'var " + vs.Names[i] + "' shadows a PAC built-in or global.", n.Line);
 
             Identifier id = n as Identifier;
-            if (id != null) InspectIdentifier(id, parent, flow, scope, report);
+            if (id != null) InspectIdentifier(id, parent, declared, flow, scope, report);
 
             CallExpr call = n as CallExpr;
             if (call != null) InspectCall(call, declared, flow, scope, report);
@@ -171,7 +171,8 @@ namespace WpadManager.Core.Validate
             if (bin != null) InspectBinary(bin, parent, report);
         }
 
-        private static void InspectIdentifier(Identifier id, Node parent, DataFlow flow, DataFlow.Scope scope, Report report)
+        private static void InspectIdentifier(Identifier id, Node parent, HashSet<string> declared, DataFlow flow,
+            DataFlow.Scope scope, Report report)
         {
             if (UnsupportedKeywords.Contains(id.Name))
             {
@@ -185,7 +186,7 @@ namespace WpadManager.Core.Validate
             if (!DangerousGlobals.Contains(id.Name))
             {
                 if (called) return;   // InspectCall reports unknown functions
-                if (IsBuiltin(id.Name))
+                if (IsBuiltin(id.Name) || (declared.Contains(id.Name) && scope.Find(id.Name) == null))
                     Add(report, Severity.Warning, "SEC_FUNCTION_VALUE",
                         "'" + id.Name + "' is used as a value, not called; what it is used for cannot be vetted.", id.Line);
                 else if (!flow.IsDefined(id.Name, scope))
@@ -239,6 +240,10 @@ namespace WpadManager.Core.Validate
             if (me != null)
             {
                 string root = RootName(me);
+                // Reading a string is fine; what is done with the result is checked where it is
+                // used (DNS lookups, returned proxy). The methods cannot have been replaced:
+                // assigning to a property is reported.
+                if (PacFunctions.IsStringMethod(me.Prop) && (root == null || !DangerousGlobals.Contains(root))) return;
                 string label = root != null ? root : "<expr>";
                 Severity sev = (root != null && DangerousGlobals.Contains(root))
                     ? Severity.Critical : Severity.Warning;
@@ -279,6 +284,9 @@ namespace WpadManager.Core.Validate
         private static void InspectBinary(BinaryExpr bin, Node parent, Report report)
         {
             bool assign = bin.Op == "=" || bin.Op == "+=" || bin.Op == "-=" || bin.Op == "*=" || bin.Op == "/=";
+            if (assign && bin.Left is MemberExpr)
+                Add(report, Severity.Warning, "SEC_MEMBER_ASSIGN",
+                    "Assigning to a property is outside the PAC subset; it could replace a function.", bin.Line);
             Identifier target = bin.Left as Identifier;
             if (assign && target != null && (IsBuiltin(target.Name) || DangerousGlobals.Contains(target.Name)))
                 Add(report, Severity.Critical, "SEC_BUILTIN_OVERRIDE",

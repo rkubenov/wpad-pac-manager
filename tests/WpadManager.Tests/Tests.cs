@@ -57,6 +57,8 @@ namespace WpadManager.Tests
             MeaningChecks();
             Console.WriteLine("== Proxy addresses ==");
             ProxyAddressChecks();
+            Console.WriteLine("== String methods ==");
+            StringMethodChecks();
             Console.WriteLine("== Write gate ==");
             GateChecks();
             Console.WriteLine("== Parser limits ==");
@@ -569,6 +571,68 @@ namespace WpadManager.Tests
                 string pac = Saved("function FindProxyForURL(url, host) { return \"" + good[i] + "\"; }", out rep);
                 Check(!Gate.IsBlocking(rep) && pac.Contains("return \"" + good[i] + "\""), "accepted: " + good[i]);
             }
+        }
+
+        static string SimAction(string body, string url, string host, string hostIp, out SimResult r)
+        {
+            SimInput input = new SimInput(url, host);
+            input.HostIp = hostIp;
+            r = Simulator.Run(PacImporter.Import(Fn(body)).RuleSet, input);
+            return r.ActionString();
+        }
+
+        static void StringMethodChecks()
+        {
+            const string P = " return \"PROXY p:80\";";
+            Report rep;
+            string[] fine = {
+                "host = host.toLowerCase(); if (dnsDomainIs(host, \".a.com\"))" + P,
+                "if (url.substring(0, 5) == \"http:\")" + P,
+                "if (dnsDomainIs(host.toLowerCase(), \".a.com\"))" + P,
+                "if (host.indexOf(\"a\") >= 0 && host.charAt(0) == \"b\")" + P,
+                "var parts = host.split(\".\"); if (parts[0] == \"www\" && parts.length == 3)" + P,
+                "if (host.slice(-4) == \".com\")" + P,
+                "if (isInNet(dnsResolve(host.toLowerCase()), \"10.0.0.0\", \"255.0.0.0\"))" + P,
+                "var p = \"PROXY p:80; DIRECT\"; if (isPlainHostName(host)) return p.substring(0, 10);" };
+            for (int i = 0; i < fine.Length; i++)
+            {
+                string once = Saved(Fn(fine[i]), out rep);
+                Check(!Gate.IsBlocking(rep), "can be saved: " + fine[i]);
+                Saved(once, out rep);
+                Check(!Gate.IsBlocking(rep), "and saved again #" + i);
+            }
+
+            Check(Has(Safety.Analyze(Fn("dnsResolve(host.substring(2));")), "SEC_DNS_COMPUTED"), "lookup of a part of the host is an error");
+            Check(Has(Safety.Analyze(Fn("return \"PROXY \".slice(0) + host.split(\".\")[0];")), "SEC_PROXY_COMPUTED"), "proxy from a part of the host is an error");
+            Check(Has(Safety.Analyze(Fn("return host.substring(1);")), "SEC_PROXY_COMPUTED"), "returning a part of the host is an error");
+            string leak = "function f(a) { dnsResolve(a); return a; }\n";
+            Check(Has(Safety.Analyze(leak + Fn("String.slice = f; String.slice(host + \".evil\");")), "SEC_MEMBER_ASSIGN"), "replacing a method is flagged");
+            Check(Has(Safety.Analyze(leak + Fn("var g = f;")), "SEC_FUNCTION_VALUE"), "own function used as a value is flagged");
+            string[] bad = { "host.replace(\"a\", f)", "host.constructor(\"x\")", "host[\"eval\"](\"x\")", "host.anything()", "host.trim()" };
+            for (int i = 0; i < bad.Length; i++)
+                Check(Gate.IsBlocking(Safety.Analyze(Fn(bad[i] + ";"))), "still flagged: " + bad[i]);
+            Check(Has(Safety.Analyze(Fn("window.slice(1);")), "SEC_METHOD_CALL") && Safety.Analyze(Fn("window.slice(1);")).HasErrors, "method on a host object is still critical");
+
+            // The simulator follows simple assignments and does not guess after others.
+            SimResult r;
+            Eq("PROXY p:80", SimAction("host = host.toLowerCase(); if (dnsDomainIs(host, \".a.com\"))" + P, "http://x.a.com/", "x.a.com", null, out r), "sim: lower-cased host");
+            Check(!r.HasIndeterminateBeforeMatch, "sim: lower-casing leaves the result certain");
+            Eq("DIRECT", SimAction("host = host.substring(4); if (dnsDomainIs(host, \"www.a.com\"))" + P, "http://www.a.com/", "www.a.com", null, out r), "sim: changed host does not match for sure");
+            Check(r.HasIndeterminateBeforeMatch, "sim: rule after a changed host is indeterminate");
+            SimAction("if (isPlainHostName(host)) host = \"b\"; if (dnsDomainIs(host, \".a.com\"))" + P, "http://x.a.com/", "x.a.com", null, out r);
+            Check(r.Matched == null && r.HasIndeterminateBeforeMatch, "sim: conditional change is indeterminate");
+            const string net = "if (isInNet(ip, \"10.0.0.0\", \"255.0.0.0\"))" + P;
+            Eq("PROXY p:80", SimAction("var h = host; var ip = dnsResolve(h.toLowerCase()); " + net, "http://a/", "a", "10.1.1.1", out r), "sim: resolved IP in a variable");
+            SimAction("var ip = myIpAddress(); " + net, "http://a/", "a", "10.1.1.1", out r);
+            Check(r.Matched == null && r.HasIndeterminateBeforeMatch, "sim: client IP in a variable is not taken for the host's IP");
+            Eq("PROXY p:80", SimAction("url = url.toLowerCase(); if (shExpMatch(url, \"*/abc\"))" + P, "http://a/ABC", "a", null, out r), "sim: lower-cased URL");
+
+            // Rules on both sides of a change are not duplicates.
+            string rule = "if (dnsDomainIs(host, \".a.com\"))" + P;
+            Saved(Fn(rule + " host = host.substring(4); " + rule), out rep);
+            Check(!Has(rep, "DUP_REDUNDANT"), "same rule after the host changed is not a duplicate");
+            Saved(Fn(rule + " host = host.toLowerCase(); " + rule), out rep);
+            Check(Has(rep, "DUP_REDUNDANT"), "same rule after lower-casing is a duplicate");
         }
 
         static void ParamNameChecks()

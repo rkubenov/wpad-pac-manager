@@ -297,6 +297,12 @@ namespace WpadManager.Core.Validate
             MemberExpr me = call.Callee as MemberExpr;
             if (me != null && call.Args.Count == 0 && (me.Prop == "toLowerCase" || me.Prop == "toUpperCase"))
                 return Of(me.Obj, scope);
+            if (me != null && PacFunctions.IsStringMethod(me.Prop))
+            {
+                Origin all = Of(me.Obj, scope);   // part of a constant is a constant
+                for (int i = 0; i < call.Args.Count; i++) all |= Of(call.Args[i], scope);
+                return all == Origin.Constant ? Origin.Constant : Origin.Computed;
+            }
 
             Identifier callee = call.Callee as Identifier;
             if (callee == null || scope.Find(callee.Name) != null) return Origin.Computed;   // method, or a variable
