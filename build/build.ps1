@@ -60,8 +60,9 @@ if ($App) {
         $icon    = Join-Path $root "assets\app.ico"
         $iconArg = @()
         if (Test-Path $icon) { $iconArg = @("/win32icon:$icon") }
+        $manifest = Join-Path $appDir "app.manifest"
         Write-Host "Compiling WpadManager.exe (WinForms)..." -ForegroundColor Cyan
-        & $csc /nologo /target:winexe /out:"$appExe" /langversion:5 /r:System.Windows.Forms.dll /r:System.Drawing.dll @iconArg $allCs
+        & $csc /nologo /target:winexe /out:"$appExe" /langversion:5 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/win32manifest:$manifest" @iconArg $allCs
         if ($LASTEXITCODE -ne 0) { throw "App build failed" }
         Write-Host "  -> $appExe (portable)" -ForegroundColor Green
     }

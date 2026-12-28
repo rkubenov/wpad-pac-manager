@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
+using WpadManager.Core;
 using WpadManager.Core.Model;
 using WpadManager.Core.Parser;
 using WpadManager.Core.Generator;
@@ -40,6 +41,8 @@ namespace WpadManager.App
         private ToolStripStatusLabel _status;
         private ToolStripComboBox _files;
 
+        private const string AppTitle = "WPAD / PAC File Manager " + AppVersion.Number;
+
         public MainForm() : this(null) { }
 
         // openFile: a file passed on the command line ("Open with…"); it is opened (or
@@ -53,8 +56,9 @@ namespace WpadManager.App
             Theme.Set(saved.Theme);
             _historyDir = string.IsNullOrEmpty(saved.HistoryDir) ? RuleStore.DefaultHistoryDir() : saved.HistoryDir;
 
-            Text = "WPAD / PAC File Manager";
-            Width = 1040; Height = 700;
+            Text = AppTitle;
+            Width = Dpi.Px(1040);
+            Height = Math.Min(Dpi.Px(700), Screen.PrimaryScreen.WorkingArea.Height);
             StartPosition = FormStartPosition.CenterScreen;
             // Reuse the icon embedded in the .exe for the title bar / taskbar.
             try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
@@ -180,7 +184,7 @@ namespace WpadManager.App
                 ToolStrip ts = c as ToolStrip;
                 if (ts == null || ts is StatusStrip) continue;
                 // ToolStrip.GetPreferredSize under-reports once items overflow, so add them up.
-                int need = ts.Padding.Horizontal + (Width - ClientSize.Width) + 24;
+                int need = ts.Padding.Horizontal + (Width - ClientSize.Width) + Dpi.Px(24);
                 foreach (ToolStripItem it in ts.Items)
                     need += it.GetPreferredSize(Size.Empty).Width + it.Margin.Horizontal;
                 int max = Screen.FromControl(this).WorkingArea.Width;
@@ -214,7 +218,7 @@ namespace WpadManager.App
             ts.Items.Add(new ToolStripLabel(L.T("Файл:", "File:")));
             _files = new ToolStripComboBox();
             _files.DropDownStyle = ComboBoxStyle.DropDownList;
-            _files.Width = 230;
+            _files.ComboBox.MinimumSize = new Size(Dpi.Px(200), 0);   // the toolbar ignores Width
             _files.SelectedIndexChanged += FileSelected;
             ts.Items.Add(_files);
             AddButton(ts, L.T("Закрыть", "Close"), CloseFile).ToolTipText =
@@ -298,6 +302,7 @@ namespace WpadManager.App
             _grid.MultiSelect = false;
             _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
             _grid.RowHeadersVisible = false;
+            _grid.ColumnHeadersHeight = Dpi.Px(23);
             _grid.CellDoubleClick += GridDoubleClick;
             _grid.CellMouseDown += GridMouseDown;
             _grid.KeyDown += GridKeyDown;
@@ -383,7 +388,7 @@ namespace WpadManager.App
         private DataGridViewTextBoxColumn Col(string name, string header, int width)
         {
             DataGridViewTextBoxColumn c = new DataGridViewTextBoxColumn();
-            c.Name = name; c.HeaderText = header; c.Width = width;
+            c.Name = name; c.HeaderText = header; c.Width = Dpi.Px(width);
             c.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
             return c;
         }
@@ -392,7 +397,7 @@ namespace WpadManager.App
         {
             _findings = new ListBox();
             _findings.Dock = DockStyle.Bottom;
-            _findings.Height = 170;
+            _findings.Height = Dpi.Px(170);
             _findings.HorizontalScrollbar = true;
             _findings.Font = new Font(FontFamily.GenericMonospace, 8.5f);
             // Owner-drawn so each line is colored by its severity (in both themes).
@@ -805,7 +810,7 @@ namespace WpadManager.App
 
         private void UpdateTitle()
         {
-            Text = "WPAD / PAC File Manager" + (Doc != null
+            Text = AppTitle + (Doc != null
                 ? " — " + Path.GetFileName(SourcePath) + (StateOf(Doc).Dirty ? " *" : "")
                 : "");
         }
@@ -1375,7 +1380,7 @@ namespace WpadManager.App
         private void ShowText(string title, string text)
         {
             Form f = new Form();
-            f.Text = title; f.Width = 680; f.Height = 480;
+            f.Text = title; f.ClientSize = new Size(664, 441);
             f.StartPosition = FormStartPosition.CenterParent;
             TextBox t = new TextBox();
             t.Multiline = true; t.ReadOnly = true; t.ScrollBars = ScrollBars.Both; t.WordWrap = false;
@@ -1388,6 +1393,7 @@ namespace WpadManager.App
             close.SetBounds(580, 7, 84, 28); bottom.Controls.Add(close);
             f.Controls.Add(bottom);
             f.AcceptButton = close;
+            Dpi.Scale(f);
             Theme.Apply(f);
             f.ShowDialog(this);
             f.Dispose();
@@ -1524,7 +1530,7 @@ namespace WpadManager.App
         internal static string Prompt(string title, string label, string initial)
         {
             Form f = new Form();
-            f.Text = title; f.Width = 520; f.Height = 170;
+            f.Text = title; f.ClientSize = new Size(514, 141);
             f.StartPosition = FormStartPosition.CenterParent;
             f.FormBorderStyle = FormBorderStyle.FixedDialog;
             f.MinimizeBox = false; f.MaximizeBox = false;
@@ -1538,6 +1544,7 @@ namespace WpadManager.App
 
             f.Controls.Add(l); f.Controls.Add(t); f.Controls.Add(ok); f.Controls.Add(cancel);
             f.AcceptButton = ok; f.CancelButton = cancel;
+            Dpi.Scale(f);
             Theme.Apply(f);
 
             using (f)

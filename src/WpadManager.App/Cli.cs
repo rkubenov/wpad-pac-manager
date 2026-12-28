@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Collections.Generic;
+using WpadManager.Core;
 using WpadManager.Core.Model;
 using WpadManager.Core.Parser;
 using WpadManager.Core.Generator;
@@ -25,6 +26,7 @@ namespace WpadManager.App
                     case "--validate": case "-v": return Validate(args);
                     case "--simulate": case "-s": return Simulate(args);
                     case "--export": case "-e": return Export(args);
+                    case "--version": Console.WriteLine(AppVersion.Number); return 0;
                     case "--help": case "-h": case "/?": Usage(); return 0;
                     default:
                         Console.WriteLine("Unknown command: " + cmd);
@@ -151,11 +153,12 @@ namespace WpadManager.App
 
         private static void Usage()
         {
-            Console.WriteLine("WPAD/PAC File Manager");
+            Console.WriteLine("WPAD/PAC File Manager " + AppVersion.Number);
             Console.WriteLine("  (no args)                              open the GUI");
             Console.WriteLine("  --validate <file.pac>                  syntax + safety + rules + shadowing");
             Console.WriteLine("  --simulate <file.pac> <url> <host>     which rule fires and final proxy");
             Console.WriteLine("  --export   <store.json> <out.pac>      generate a .pac from a saved store");
+            Console.WriteLine("  --version                              print the version");
         }
     }
 }
