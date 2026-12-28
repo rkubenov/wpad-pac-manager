@@ -45,6 +45,7 @@ namespace WpadManager.Core.Analyze
             if (rs == null) return report;
 
             List<Rule> rules = rs.Rules;
+            Dictionary<string, List<int>> assigned = AssignedBefore(rs);
             for (int j = 1; j < rules.Count; j++)
             {
                 Rule rj = rules[j];
@@ -55,6 +56,8 @@ namespace WpadManager.Core.Analyze
                 {
                     Rule ri = rules[i];
                     if (!ri.Enabled || ri.Condition == null) continue;
+                    // Code in between may give a variable another value: not the same question.
+                    if (assigned.Count > 0 && ReassignedBetween(ri.Condition, i, j, assigned)) continue;
 
                     bool iSupersetJ = Subset(rj.Condition, ri.Condition); // j ⊆ i
                     bool jSupersetI = Subset(ri.Condition, rj.Condition); // i ⊆ j
@@ -96,6 +99,42 @@ namespace WpadManager.Core.Analyze
                 if (jKilled) continue;
             }
             return report;
+        }
+
+        // Variable name -> indexes of the rules that have code assigning it right in front of them.
+        private static Dictionary<string, List<int>> AssignedBefore(RuleSet rs)
+        {
+            Dictionary<string, List<int>> result = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            for (int u = 0; u < rs.Unparsed.Count; u++)
+            {
+                UnparsedBlock ub = rs.Unparsed[u];
+                if (ub.BeforeRuleId == null || !Assignments.RunsBetweenRules(ub)) continue;
+                int at = rs.Rules.FindIndex(delegate(Rule r) { return r.Id == ub.BeforeRuleId; });
+                if (at < 0) continue;
+                foreach (string name in Assignments.NamesIn(ub))
+                {
+                    List<int> list;
+                    if (!result.TryGetValue(name, out list)) result[name] = list = new List<int>();
+                    list.Add(at);
+                }
+            }
+            return result;
+        }
+
+        private static bool ReassignedBetween(Condition c, int i, int j, Dictionary<string, List<int>> assigned)
+        {
+            if (c.Kind == ConditionKind.Composite)
+            {
+                if (c.Children != null)
+                    for (int k = 0; k < c.Children.Count; k++)
+                        if (ReassignedBetween(c.Children[k], i, j, assigned)) return true;
+                return false;
+            }
+            string subject = c.Subject ?? "host";
+            foreach (KeyValuePair<string, List<int>> a in assigned)
+                if (subject.Contains(a.Key) &&
+                    a.Value.Exists(delegate(int at) { return at > i && at <= j; })) return true;
+            return false;
         }
 
         // Pre-add check: how a candidate condition (to be appended as the last rule) relates
