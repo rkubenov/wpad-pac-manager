@@ -173,7 +173,7 @@ namespace WpadManager.App
             for (int i = 0; i < rep.Findings.Count; i++)
             {
                 Finding f = rep.Findings[i];
-                string loc = f.Order >= 0 ? ("rule " + f.Order) : (f.Line > 0 ? ("line " + f.Line) : "");
+                string loc = f.Place;
                 Console.WriteLine("  [" + f.Severity.ToString().ToUpperInvariant() + "] " +
                     f.Code + (loc.Length > 0 ? " (" + loc + ")" : "") + ": " + f.Message);
             }

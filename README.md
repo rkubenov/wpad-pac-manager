@@ -24,6 +24,9 @@ rules visible, checks them, and keeps a per-file history so changes are safe and
   its encoding (UTF-8, with or without BOM, or a legacy code page such as Windows-1251).
 - Structured rule table instead of raw JavaScript; add / edit / delete / enable / disable
   rules and **move them up / down** (right-click menu, `Ctrl+↑` / `Ctrl+↓`).
+- **Find** rules by any text in them (`Ctrl+F`, `Esc` shows all). Rules with errors (✖) or warnings (▲)
+  are marked in the table; double-click a problem in the list below to go to its rule.
+- Keyboard: `Enter` edit, `Space` on/off, `Delete` delete, `F5` check, `Ctrl+S` save to file.
 - Editable **default action** (the final fall-through `return`).
 - Condition & action **builder** — type a domain, URL pattern, subnet or proxy; the
   PAC expression is generated for you (and stays hand-editable).

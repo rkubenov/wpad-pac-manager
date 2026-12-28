@@ -37,6 +37,10 @@ namespace WpadManager.App
 
         private DataGridView _grid;
         private ListBox _findings;
+        private List<Finding> _shown = new List<Finding>();   // the lines of _findings below its first one
+        private Store _shownFor;                              // the file they are about
+        private TextBox _search;
+        private Label _searchCount;
         private ToolStripStatusLabel _status;
         private ToolStripComboBox _files;
 
@@ -224,17 +228,19 @@ namespace WpadManager.App
             ts.Items.Add(new ToolStripSeparator());
 
             AddButton(ts, "Add", AddRule);
-            AddButton(ts, "Edit", EditRule);
-            AddButton(ts, "Delete", DeleteRule);
-            AddButton(ts, "On/off", ToggleEnabled);
+            AddButton(ts, "Edit", EditRule).ToolTipText = "Edit the selected rule (Enter)";
+            AddButton(ts, "Delete", DeleteRule).ToolTipText = "Delete the selected rule (Delete)";
+            AddButton(ts, "On/off", ToggleEnabled).ToolTipText = "Switch the selected rule on or off (Space)";
             ts.Items.Add(new ToolStripSeparator());
-            AddButton(ts, "Check", RunChecks);
+            AddButton(ts, "Check", RunChecks).ToolTipText = "Check the file again (F5)";
             AddButton(ts, "DNS", DnsResolveAll).ToolTipText =
                 "Check that the rules' domains exist in DNS";
             AddButton(ts, "Simulator", OpenSimulate);
             ts.Items.Add(new ToolStripSeparator());
             // Never moved to the overflow menu, however narrow the window is.
-            AddButton(ts, "Save to file", SaveToFile).Overflow = ToolStripItemOverflow.Never;
+            ToolStripButton save = AddButton(ts, "Save to file", SaveToFile);
+            save.Overflow = ToolStripItemOverflow.Never;
+            save.ToolTipText = "Write the rules to the file (Ctrl+S)";
             AddButton(ts, "History", OpenHistory).Overflow = ToolStripItemOverflow.Never;
 
             // Rarely used choices share one drop-down so the busy toolbar keeps its room.
@@ -298,11 +304,13 @@ namespace WpadManager.App
             _grid.ColumnHeadersHeight = Dpi.Px(23);
             _grid.CellDoubleClick += GridDoubleClick;
             _grid.CellMouseDown += GridMouseDown;
-            _grid.KeyDown += GridKeyDown;
             _grid.ContextMenuStrip = BuildGridMenu();
 
             _grid.Columns.Add(Col("order", "#", 40));
             _grid.Columns.Add(Col("enabled", "On", 50));
+            _grid.Columns.Add(Col("problem", "!", 28));
+            _grid.Columns["problem"].HeaderCell.ToolTipText = "Problems found by the check";
+            _grid.Columns["problem"].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             _grid.Columns.Add(Col("cond", "Condition", 320));
             _grid.Columns.Add(Col("action", "Action", 200));
             _grid.Columns.Add(Col("comment", "Comment", 200));
@@ -311,7 +319,63 @@ namespace WpadManager.App
             Panel p = new Panel();
             p.Dock = DockStyle.Fill;
             p.Controls.Add(_grid);
+            p.Controls.Add(BuildSearch());   // docks above the table
             Controls.Add(p);
+        }
+
+        private Panel BuildSearch()
+        {
+            Panel bar = new Panel();
+            bar.Dock = DockStyle.Top;
+            Label label = new Label();
+            label.Text = "Find:";
+            label.AutoSize = true;
+            label.Location = new Point(Dpi.Px(6), Dpi.Px(8));
+            _search = new TextBox();
+            _search.SetBounds(Dpi.Px(44), Dpi.Px(5), Dpi.Px(300), Dpi.Px(20));
+            _search.TextChanged += delegate { ApplySearch(); SetStatus(); };
+            _searchCount = new Label();
+            _searchCount.AutoSize = true;
+            _searchCount.Location = new Point(Dpi.Px(352), Dpi.Px(8));
+            ToolTip tip = new ToolTip();
+            tip.SetToolTip(_search, "Show only the rules with this text in the condition, action or comment (Ctrl+F). Esc shows all.");
+            bar.Disposed += delegate { tip.Dispose(); };
+            bar.Height = _search.Bottom + Dpi.Px(6);
+            bar.TabIndex = 1;   // the table gets the focus first
+            bar.Controls.Add(label); bar.Controls.Add(_search); bar.Controls.Add(_searchCount);
+            return bar;
+        }
+
+        // Rows that do not match are hidden, not removed: a row's position stays its rule's.
+        private void ApplySearch()
+        {
+            string text = _search.Text.Trim();
+            int found = 0;
+            int rules = Current.Rules.Count;
+            int firstShown = -1;
+            _grid.SuspendLayout();
+            for (int i = 0; i < _grid.Rows.Count; i++)
+            {
+                bool show = text.Length == 0 || RowHas(_grid.Rows[i], text);
+                if (show && i < rules) found++;
+                if (show && firstShown < 0) firstShown = i;
+                if (_grid.Rows[i].Visible != show) _grid.Rows[i].Visible = show;
+            }
+            _grid.ResumeLayout();
+            _searchCount.Text = text.Length == 0 ? "" : found + " of " + rules + (rules == 1 ? " rule" : " rules");
+
+            // Delete and On/off act on the selected rule, so it must never be a hidden one.
+            int selected = SelectedRowIndex();
+            if (selected >= 0 && _grid.Rows[selected].Visible) return;
+            _grid.ClearSelection();
+            if (firstShown >= 0) SelectRow(firstShown);
+        }
+
+        private static bool RowHas(DataGridViewRow row, string text)
+        {
+            foreach (string column in new string[] { "cond", "action", "comment" })
+                if (row.Cells[column].Value.ToString().IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
         }
 
         // Right-click menu on a rule. Order is what a PAC file is about (first match wins), so
@@ -320,8 +384,10 @@ namespace WpadManager.App
         {
             ContextMenuStrip menu = new ContextMenuStrip();
             ToolStripMenuItem edit = new ToolStripMenuItem("Edit…", null,
-                delegate { GridDoubleClick(null, new DataGridViewCellEventArgs(0, SelectedRowIndex())); });
+                delegate { EditSelected(); });
+            edit.ShortcutKeyDisplayString = "Enter";
             ToolStripMenuItem toggle = new ToolStripMenuItem("On/off", null, ToggleEnabled);
+            toggle.ShortcutKeyDisplayString = "Space";
             ToolStripMenuItem up = new ToolStripMenuItem("Move up", null,
                 delegate { MoveSelected(-1); });
             up.ShortcutKeyDisplayString = "Ctrl+↑";
@@ -329,6 +395,7 @@ namespace WpadManager.App
                 delegate { MoveSelected(1); });
             down.ShortcutKeyDisplayString = "Ctrl+↓";
             ToolStripMenuItem del = new ToolStripMenuItem("Delete", null, DeleteRule);
+            del.ShortcutKeyDisplayString = "Del";
             menu.Items.AddRange(new ToolStripItem[] { edit, toggle, new ToolStripSeparator(), up, down,
                 new ToolStripSeparator(), del });
 
@@ -337,8 +404,9 @@ namespace WpadManager.App
             {
                 int i = SelectedRuleIndex();
                 toggle.Enabled = del.Enabled = i >= 0;
-                up.Enabled = i > 0;
-                down.Enabled = i >= 0 && i < Current.Rules.Count - 1;
+                bool all = _search.Text.Trim().Length == 0;   // see MoveSelected
+                up.Enabled = all && i > 0;
+                down.Enabled = all && i >= 0 && i < Current.Rules.Count - 1;
             };
             Theme.StyleMenu(menu);
             return menu;
@@ -358,13 +426,36 @@ namespace WpadManager.App
             _grid.CurrentCell = _grid.Rows[e.RowIndex].Cells[Math.Max(e.ColumnIndex, 0)];
         }
 
-        private void GridKeyDown(object sender, KeyEventArgs e)
+        // All keyboard shortcuts of the window. The table's own act only while it has the focus,
+        // so Delete, Space and Enter keep their meaning in the search box.
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (e.Control && (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down))
+            Action run = null;
+            bool repeats = false;
+            if (keyData == (Keys.Control | Keys.S)) run = delegate { SaveToFile(null, EventArgs.Empty); };
+            else if (keyData == Keys.F5) run = delegate { if (Doc != null) RunChecks(null, EventArgs.Empty); };
+            else if (keyData == (Keys.Control | Keys.F)) run = delegate { _search.Focus(); _search.SelectAll(); };
+            else if (_grid.Focused && Doc != null)
             {
-                MoveSelected(e.KeyCode == Keys.Up ? -1 : 1);
-                e.Handled = true;
+                if (keyData == Keys.Enter) run = EditSelected;
+                else if (keyData == Keys.Delete) run = delegate { DeleteRule(null, EventArgs.Empty); };
+                else if (keyData == Keys.Space) run = delegate { ToggleEnabled(null, EventArgs.Empty); };
+                else if (keyData == Keys.Escape && _search.Text.Length > 0) run = delegate { _search.Text = ""; };
+                else if (keyData == (Keys.Control | Keys.Up)) { run = delegate { MoveSelected(-1); }; repeats = true; }
+                else if (keyData == (Keys.Control | Keys.Down)) { run = delegate { MoveSelected(1); }; repeats = true; }
             }
+            else if (_search.Focused)
+            {
+                if (keyData == Keys.Escape) run = delegate { _search.Text = ""; _grid.Focus(); };
+                else if (keyData == Keys.Enter || keyData == Keys.Down) run = delegate { _grid.Focus(); };
+            }
+            else if (_findings.Focused && keyData == Keys.Enter) run = GoToFinding;
+
+            if (run == null) return base.ProcessCmdKey(ref msg, keyData);
+            // A key held down must not switch a rule on and off again and again.
+            bool held = (msg.LParam.ToInt64() & (1L << 30)) != 0;
+            if (!held || repeats) run();
+            return true;
         }
 
         private void MoveSelected(int delta)
@@ -372,6 +463,12 @@ namespace WpadManager.App
             if (!RequireDoc()) return;
             int i = SelectedRuleIndex();
             if (i < 0) return;
+            if (_search.Text.Trim().Length > 0)
+            {
+                // The neighbour it would change places with may be hidden.
+                _status.Text = "Clear the search (Esc) to move rules.";
+                return;
+            }
             int to = Current.MoveRule(i, delta);
             if (to < 0) return;
             Current.Rules[to].UpdatedAt = Iso.Now();
@@ -397,6 +494,10 @@ namespace WpadManager.App
             _findings.DrawMode = DrawMode.OwnerDrawFixed;
             _findings.ItemHeight = TextRenderer.MeasureText("Ag", _findings.Font).Height + 2;
             _findings.DrawItem += FindingsDrawItem;
+            _findings.MouseDoubleClick += delegate(object sender, MouseEventArgs e)
+            {
+                if (_findings.IndexFromPoint(e.Location) == _findings.SelectedIndex) GoToFinding();
+            };
             Controls.Add(_findings);
         }
 
@@ -710,6 +811,7 @@ namespace WpadManager.App
                 return;
             }
             _active = idx;
+            _search.Text = "";
             SaveWorkspace();
             UpdateTitle();
             RefreshGrid();
@@ -781,6 +883,7 @@ namespace WpadManager.App
 
         private void RefreshAll()
         {
+            _search.Text = "";
             RebuildFileSelector();
             RefreshGrid();
             SetStatus();
@@ -821,14 +924,15 @@ namespace WpadManager.App
                 string cond = r.Condition != null ? PacGenerator.GenCondition(r.Condition) : "(empty)";
                 string act = ActionText.Format(r.Action);
                 string comment = r.Comment != null ? r.Comment.Replace("\r\n", "\n").Replace("\n", "  |  ") : "";
-                int idx = _grid.Rows.Add(r.Order, r.Enabled ? "✓" : "—", cond, act, comment);
+                int idx = _grid.Rows.Add(r.Order, r.Enabled ? "✓" : "—", "", cond, act, comment);
                 if (!r.Enabled) _grid.Rows[idx].DefaultCellStyle.ForeColor = Theme.P.TextMuted;
             }
             // The default action row — editable via double-click.
             string def = ActionText.Format(Current.DefaultAction);
-            int di = _grid.Rows.Add("→", "", "(default)", def,
+            int di = _grid.Rows.Add("→", "", "", "(default)", def,
                 "double-click to edit");
             _grid.Rows[di].DefaultCellStyle.ForeColor = Theme.P.Accent;
+            ApplySearch();
         }
 
         private bool IsDefaultRow(int rowIndex)
@@ -1135,8 +1239,15 @@ namespace WpadManager.App
 
         private void GridDoubleClick(object sender, DataGridViewCellEventArgs e)
         {
-            if (e.RowIndex >= 0 && IsDefaultRow(e.RowIndex)) { EditDefault(); return; }
-            if (SelectedRuleIndex() >= 0) EditRule();
+            if (e.RowIndex >= 0) EditSelected();   // not a double-click on a column header
+        }
+
+        private void EditSelected()
+        {
+            int row = SelectedRowIndex();
+            if (Doc == null || row < 0) return;
+            if (IsDefaultRow(row)) EditDefault();
+            else EditRule();
         }
 
         private void DeleteRule(object sender, EventArgs e)
@@ -1149,7 +1260,19 @@ namespace WpadManager.App
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             Current.RemoveRuleAt(i);   // renumbers and keeps preserved code in place
             // The rule that took its place, or the new last one — not the "(default)" row.
-            AfterMutation(Math.Max(0, Math.Min(i, Current.Rules.Count - 1)));
+            AfterMutation(Math.Max(0, Math.Min(i, Current.Rules.Count - 1)), false);
+        }
+
+        // The visible rule closest to a row, or -1.
+        private int NearestShownRule(int row)
+        {
+            int rules = Current.Rules.Count;
+            for (int d = 0; d < rules; d++)
+            {
+                if (row + d < rules && _grid.Rows[row + d].Visible) return row + d;
+                if (row - d >= 0 && row - d < rules && _grid.Rows[row - d].Visible) return row - d;
+            }
+            return -1;
         }
 
         private void ToggleEnabled(object sender, EventArgs e)
@@ -1166,6 +1289,7 @@ namespace WpadManager.App
         private void SelectRow(int index)
         {
             if (index < 0 || index >= _grid.Rows.Count) return;
+            _grid.Rows[index].Visible = true;   // a rule just added or edited may not match the search
             _grid.CurrentCell = _grid.Rows[index].Cells[0];   // scrolls it into view
             _grid.ClearSelection();
             _grid.Rows[index].Selected = true;
@@ -1176,13 +1300,22 @@ namespace WpadManager.App
         // After any edit: mark the file as changed, refresh UI + re-run checks.
         // (Persisting is an explicit "Save".) Refilling the grid resets its selection to
         // the first row, so select `row` again: the next On/off or Delete must not hit rule 0.
-        private void AfterMutation(int row)
+        private void AfterMutation(int row) { AfterMutation(row, true); }
+
+        // reveal: show the row even if it does not match the search (it was just added or edited).
+        // After a delete it is another rule, and a hidden one must not become the next target.
+        private void AfterMutation(int row, bool reveal)
         {
             if (Doc != null) StateOf(Doc).Dirty = true;
             int top = _grid.FirstDisplayedScrollingRowIndex;
             RebuildFileSelector();
             RefreshGrid();
-            if (top >= 0 && top < _grid.Rows.Count) _grid.FirstDisplayedScrollingRowIndex = top;
+            if (top >= 0 && top < _grid.Rows.Count && _grid.Rows[top].Visible) _grid.FirstDisplayedScrollingRowIndex = top;
+            if (!reveal)
+            {
+                row = NearestShownRule(row);
+                if (row < 0) _grid.ClearSelection();
+            }
             SelectRow(row);
             SetStatus();
             RunChecks(null, null);
@@ -1234,13 +1367,6 @@ namespace WpadManager.App
             return Gate.IsBlocking(rep);
         }
 
-        private static string Loc(Finding f)
-        {
-            if (f.Order >= 0) return "rule " + f.Order;
-            if (f.Line > 0) return "line " + f.Line;
-            return "";
-        }
-
         private static string BlockingSummary(Report rep)
         {
             // A message box cannot scroll: hundreds of lines would push its buttons off the screen.
@@ -1252,7 +1378,7 @@ namespace WpadManager.App
                 Finding f = rep.Findings[i];
                 if (f.Severity == Severity.Info) continue;
                 if (++count > most) continue;
-                string loc = Loc(f);
+                string loc = f.Place;
                 sb.AppendLine(" - [" + f.Severity.ToString().ToUpperInvariant() + "] " +
                     (loc.Length > 0 ? loc + " — " : "") + f.Message);
             }
@@ -1273,11 +1399,11 @@ namespace WpadManager.App
             {
                 lines.Add("Found: " + rep.Count(Severity.Critical) + " critical, " +
                     rep.Count(Severity.Error) + " error, " + rep.Count(Severity.Warning) +
-                    " warning, " + rep.Count(Severity.Info) + " info");
+                    " warning, " + rep.Count(Severity.Info) + " info. Double-click a problem to go to its rule.");
                 for (int i = 0; i < rep.Findings.Count; i++)
                 {
                     Finding f = rep.Findings[i];
-                    string loc = Loc(f);
+                    string loc = f.Place;
                     lines.Add("[" + f.Severity.ToString().ToUpperInvariant() + "] " +
                         (loc.Length > 0 ? loc + " — " : "") + f.Message);
                 }
@@ -1288,11 +1414,84 @@ namespace WpadManager.App
             for (int i = 0; i < lines.Count; i++)
                 widest = Math.Max(widest, TextRenderer.MeasureText(lines[i], _findings.Font).Width);
 
+            // Fixing problems one by one re-runs the check each time: stay where the list was.
+            int top = Doc == _shownFor ? _findings.TopIndex : 0;
+            _shown = rep.Findings;
+            _shownFor = Doc;
             _findings.BeginUpdate();
             _findings.Items.Clear();
             _findings.Items.AddRange(lines.ToArray());
             _findings.HorizontalExtent = widest + 8;
+            _findings.TopIndex = Math.Max(0, Math.Min(top, lines.Count - 1));
             _findings.EndUpdate();
+            MarkRows(rep);
+        }
+
+        // The table row a finding is about, or -1 (the code between the rules has no row).
+        private int RowOf(Finding f)
+        {
+            if (f.Order == Finding.DefaultAction) return Current.Rules.Count;
+            if (f.Order < 0) return -1;
+            for (int i = 0; i < Current.Rules.Count; i++) if (Current.Rules[i].Order == f.Order) return i;
+            return -1;
+        }
+
+        // Errors and warnings are also marked on their rules, with the messages in the tooltip.
+        private void MarkRows(Report rep)
+        {
+            const int most = 10;   // messages in one tooltip
+            Dictionary<int, int> rowOf = new Dictionary<int, int>();
+            for (int i = 0; i < Current.Rules.Count; i++) rowOf[Current.Rules[i].Order] = i;
+            rowOf[Finding.DefaultAction] = Current.Rules.Count;
+
+            Dictionary<int, List<Finding>> byRow = new Dictionary<int, List<Finding>>();
+            foreach (Finding f in rep.Findings)
+            {
+                int row;
+                if (f.Severity == Severity.Info || !rowOf.TryGetValue(f.Order, out row)) continue;
+                List<Finding> list;
+                if (!byRow.TryGetValue(row, out list)) byRow[row] = list = new List<Finding>();
+                list.Add(f);
+            }
+
+            Palette p = Theme.P;
+            for (int i = 0; i < _grid.Rows.Count; i++)
+            {
+                DataGridViewCell cell = _grid.Rows[i].Cells["problem"];
+                List<Finding> list;
+                if (!byRow.TryGetValue(i, out list))
+                {
+                    if (cell.Value.ToString().Length > 0) { cell.Value = ""; cell.ToolTipText = ""; }
+                    continue;
+                }
+                bool error = false;
+                List<string> text = new List<string>();
+                foreach (Finding f in list)
+                {
+                    error |= f.Severity != Severity.Warning;
+                    if (text.Count < most) text.Add(f.Message);
+                }
+                if (list.Count > most) text.Add("... and " + (list.Count - most) + " more");
+                cell.Value = error ? "✖" : "▲";   // the shape tells them apart without color, too
+                cell.Style.ForeColor = SystemInformation.HighContrast ? Color.Empty : error ? p.Error : p.Warning;
+                cell.ToolTipText = string.Join("\n", text.ToArray());
+            }
+        }
+
+        private void GoToFinding()
+        {
+            int i = _findings.SelectedIndex - 1;   // the first line is the summary
+            if (Doc == null || i < 0 || i >= _shown.Count) return;
+            int row = RowOf(_shown[i]);
+            if (row < 0)
+            {
+                _status.Text = "This problem is not in a rule of the table: it is in the code around the rules, or concerns the whole file.";
+                return;
+            }
+            if (!_grid.Rows[row].Visible) _search.Text = "";
+            SelectRow(row);
+            SetStatus();
+            _grid.Focus();
         }
 
         // ---- DNS resolve: is each rule's domain still live? ----
