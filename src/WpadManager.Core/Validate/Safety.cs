@@ -154,9 +154,12 @@ namespace WpadManager.Core.Validate
             if (call != null) InspectCall(call, declared, flow, scope, report);
 
             ReturnStatement ret = n as ReturnStatement;
-            if (ret != null && ret.Argument != null && scope.Function != null &&
-                (scope.Function.Name == "FindProxyForURL" || scope.Function.Name == "FindProxyForURLEx") &&
-                flow.Of(ret.Argument, scope) != DataFlow.Origin.Constant)
+            bool inEntry = scope.Function != null &&
+                (scope.Function.Name == "FindProxyForURL" || scope.Function.Name == "FindProxyForURLEx");
+            if (ret != null && inEntry && ret.Argument == null)
+                Add(report, Severity.Warning, "RETURN_EMPTY",
+                    "'return' gives no proxy. A value on the next line does not count: write it on the same line.", n.Line);
+            else if (ret != null && inEntry && flow.Of(ret.Argument, scope) != DataFlow.Origin.Constant)
                 Add(report, Severity.Error, "SEC_PROXY_COMPUTED",
                     "The returned proxy is computed from the request; this can leak visited hosts to an outside server.",
                     n.Line);

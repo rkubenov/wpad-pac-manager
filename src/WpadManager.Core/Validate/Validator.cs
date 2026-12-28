@@ -26,7 +26,7 @@ namespace WpadManager.Core.Validate
     //  - non-predicate functions used as a condition
     //  - wrong literal argument counts
     //  - isInNet / isInNetEx network+mask / CIDR validity
-    //  - action-string grammar: unknown keyword, empty host, port range
+    //  - action-string grammar: unknown keyword, malformed host, port range
     //  - surfaces unparsed blocks (esp. "Unreachable after return") as findings
     public static class Validator
     {
@@ -242,6 +242,16 @@ namespace WpadManager.Core.Validate
                     report.Add(Finding.Make(Severity.Error, "ACT_NO_HOST",
                         FormatKind(e.Kind) + " entry is missing a host.", ruleId, order));
                 }
+                else
+                {
+                    string why = HostProblem(e.Host);
+                    if (why != null)
+                    {
+                        report.Add(Finding.Make(Severity.Error, "ACT_BAD_HOST",
+                            FormatKind(e.Kind) + " address '" + e.Host + "' " + why + ".", ruleId, order));
+                        continue;   // the port was not split off reliably either
+                    }
+                }
                 if (e.Port <= 0)
                 {
                     report.Add(Finding.Make(Severity.Warning, "ACT_NO_PORT",
@@ -273,6 +283,44 @@ namespace WpadManager.Core.Validate
                 f.Line = u.SourceLineStart;
                 report.Add(f);
             }
+        }
+
+        // Why a client could not use this as a proxy host, or null when it is a well-formed
+        // name, IPv4 address or [IPv6] address.
+        private static string HostProblem(string host)
+        {
+            if (host.IndexOf("://", StringComparison.Ordinal) >= 0)
+                return "must be host:port, without http://";
+            if (host[0] == '[')
+            {
+                System.Net.IPAddress ip;
+                bool v6 = host[host.Length - 1] == ']' &&
+                    System.Net.IPAddress.TryParse(host.Substring(1, host.Length - 2), out ip) &&
+                    ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+                return v6 ? null : "is not a valid [IPv6] address";
+            }
+            string name = host[host.Length - 1] == '.' ? host.Substring(0, host.Length - 1) : host;
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                          c == '-' || c == '_' || c == '.';
+                if (c == ':') return "is not host:port (the port must be a number, IPv6 goes in [ ])";
+                if (!ok) return "contains '" + c + "', which a host name cannot have";
+            }
+            string[] labels = name.Split('.');
+            for (int i = 0; i < labels.Length; i++)
+                if (labels[i].Length == 0 || labels[i].Length > 63 || labels[i][0] == '-' ||
+                    labels[i][labels[i].Length - 1] == '-')
+                    return "is not a valid host name";
+            if (name.Length > 253) return "is not a valid host name";
+
+            // A name whose last part is a number is read as an IPv4 address.
+            int number;
+            byte[] v4;
+            if (int.TryParse(labels[labels.Length - 1], out number) && !TryParseIPv4(name, out v4))
+                return "is not a valid IPv4 address";
+            return null;
         }
 
         // ----- helpers -----

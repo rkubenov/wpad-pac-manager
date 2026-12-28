@@ -32,6 +32,20 @@ namespace WpadManager.Core.Model
         }
     }
 
+    // Arguments are stored as text. The date and time helpers take plain numbers (8, 17), which
+    // must be written back as numbers; everything else is written as a string.
+    public static class PacArgs
+    {
+        public static bool IsNumber(string fn, string arg)
+        {
+            if (fn != "timeRange" && fn != "dateRange") return false;
+            if (string.IsNullOrEmpty(arg) || arg.Length > 9) return false;
+            if (arg.Length > 1 && arg[0] == '0') return false;   // 010 is octal in JavaScript
+            for (int i = 0; i < arg.Length; i++) if (arg[i] < '0' || arg[i] > '9') return false;
+            return true;
+        }
+    }
+
     public enum ConditionKind { Single, Composite }
     public enum CompositeOp { And, Or }
 

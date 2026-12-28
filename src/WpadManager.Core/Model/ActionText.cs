@@ -47,17 +47,16 @@ namespace WpadManager.Core.Model
             }
 
             int colon = rest.LastIndexOf(':');
-            if (colon < 0)
+            int port;
+            if (colon >= 0 && int.TryParse(rest.Substring(colon + 1), out port))
             {
-                e.Host = rest;
-                e.Port = 0;
+                e.Host = rest.Substring(0, colon);
+                e.Port = port;
             }
             else
             {
-                e.Host = rest.Substring(0, colon);
-                int port;
-                if (int.TryParse(rest.Substring(colon + 1), out port)) e.Port = port;
-                else e.Port = 0;
+                e.Host = rest;   // no port, or not a number: kept whole for the validator to show
+                e.Port = 0;
             }
             return e;
         }
