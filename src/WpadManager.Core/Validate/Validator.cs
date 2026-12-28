@@ -72,7 +72,7 @@ namespace WpadManager.Core.Validate
             }
 
             // The trailing default action gets the same grammar checks (rule-less).
-            ValidateAction(rs.DefaultAction, null, -1, report);
+            ValidateAction(rs.DefaultAction, null, Finding.DefaultAction, report);
 
             SurfaceUnparsed(rs, report);
             return report;

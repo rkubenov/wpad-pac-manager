@@ -90,6 +90,7 @@ namespace WpadManager.Core.Generator
             }
 
             AppendComment(sb, "    ", rs.DefaultComment);
+            lineToOrder[lines.CountUpTo(sb) + 1] = Validate.Finding.DefaultAction;
             sb.Append("    return ").Append(JsString(ActionText.Format(rs.DefaultAction))).Append(";\n");
 
             // Code that followed the default return stays after it, i.e. stays unreachable.

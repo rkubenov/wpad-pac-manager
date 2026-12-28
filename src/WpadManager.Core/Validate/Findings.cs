@@ -12,10 +12,23 @@ namespace WpadManager.Core.Validate
         public string Code;      // stable machine code, e.g. "FN_UNKNOWN"
         public string Message;   // human-readable
         public string RuleId;    // affected rule (may be null)
-        public int Order;        // affected rule order (-1 if n/a)
+        public int Order;        // affected rule order (-1 if n/a, DefaultAction for the final return)
         public int Line;         // source line (0 if n/a)
 
+        public const int DefaultAction = -2;
+
         public Finding() { Order = -1; }
+
+        // Where the problem is, as the operator sees it; "" when it is about the whole file.
+        public string Place
+        {
+            get
+            {
+                if (Order >= 0) return "rule " + Order;
+                if (Order == DefaultAction) return "default action";
+                return Line > 0 ? "line " + Line : "";
+            }
+        }
 
         public static Finding Make(Severity sev, string code, string message, string ruleId, int order)
         {

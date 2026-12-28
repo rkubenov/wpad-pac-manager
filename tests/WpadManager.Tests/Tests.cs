@@ -1049,6 +1049,10 @@ namespace WpadManager.Tests
                 Fn("return swap(\"DIRECT\");"), proxies), "allowed: a parameter changed through arguments");
             Eq(OpenP, AllowedCodes("var FindProxyForURL = other;", proxies), "allowed: no function to follow");
 
+            string ignored;
+            Finding inDefault = First(Gate.Check(Imported("function FindProxyForURL(url, host) {\nreturn \"PROXY evil:1\";\n}"), proxies, out ignored), BadP);
+            Eq("default action", inDefault.Place, "gate: a problem in the default action is attributed to it");
+
             // The gate: blocks, names the rule, and leaves files alone when there are no lists.
             string pac = Fn("if (isPlainHostName(host)) return \"DIRECT\"; if (dnsDomainIs(host, \".evil.org\")) return \"PROXY evil:1\";"), text;
             AllowedLists both = Lists("example.com", "good:1");
