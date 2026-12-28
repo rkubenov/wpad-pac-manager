@@ -112,9 +112,9 @@ namespace WpadManager.App
             Store store = RuleStore.Load(storePath);
             string pac;
             Report rep = Gate.Check(store.Current, out pac);
-            if (rep.HasErrors)
+            if (Gate.IsBlocking(rep))   // warnings too, as in the GUI
             {
-                Console.WriteLine("Refusing to export " + storePath + ": the rule set has errors.");
+                Console.WriteLine("Refusing to export " + storePath + ": the rule set has problems. Nothing was written.");
                 PrintFindings(rep);
                 return 1;
             }

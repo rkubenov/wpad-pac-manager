@@ -53,6 +53,10 @@ namespace WpadManager.Tests
             DataFlowChecks();
             Console.WriteLine("== Line diff ==");
             LineDiffChecks();
+            Console.WriteLine("== Meaning preserved on save ==");
+            MeaningChecks();
+            Console.WriteLine("== Proxy addresses ==");
+            ProxyAddressChecks();
             Console.WriteLine("== Write gate ==");
             GateChecks();
             Console.WriteLine("== Parser limits ==");
@@ -521,6 +525,50 @@ namespace WpadManager.Tests
             string pac;
             rep = Gate.Check(r.RuleSet, out pac);
             return pac;
+        }
+
+        static void MeaningChecks()
+        {
+            Report rep;
+            string[] same = {
+                "weekdayRange(\"MON\", d)", "weekdayRange(d, e)", "dnsDomainIs(\".a.com\", host)",
+                "dnsDomainIs(host, d)", "timeRange(8, 17)", "dateRange(1, \"JAN\", 15, \"MAR\")",
+                "timeRange(0, 30, 8, 0, \"GMT\")", "timeRange(010, 17)", "isInNet(myIpAddress(), \"10.0.0.0\", \"255.0.0.0\")",
+                "shExpMatch(host, 5)" };
+            for (int i = 0; i < same.Length; i++)
+            {
+                string src = "function FindProxyForURL(url, host) {\n var d = \"FRI\", e = \"SUN\";\n if (" + same[i] + ") return \"PROXY p:80\";\n return \"DIRECT\";\n}";
+                string once = Saved(src, out rep), twice = Saved(once, out rep);
+                Check(once.Contains("if (" + same[i] + ") return") && twice.Contains("if (" + same[i] + ") return"), "written back unchanged: " + same[i]);
+            }
+
+            string asi = Saved("function FindProxyForURL(url, host) {\n if (isPlainHostName(host)) return\n \"PROXY p:80\";\n return \"DIRECT\";\n}", out rep);
+            Check(!asi.Contains("return \"PROXY p:80\""), "a value on the line after return does not become the result");
+            Check(Has(rep, "RETURN_EMPTY") && Gate.IsBlocking(rep), "return without a value is reported");
+            Saved("function FindProxyForURL(url, host) {\n return /* a\n b */ \"PROXY p:80\";\n}", out rep);
+            Check(Has(rep, "RETURN_EMPTY"), "a line break inside a comment after return counts too");
+            Check(!Has(Safety.Analyze("function f() { return; }\n" + Fn("f();")), "RETURN_EMPTY"), "return; in a helper is fine");
+        }
+
+        static void ProxyAddressChecks()
+        {
+            string[] bad = { "PROXY http://p.example.com:3128", "PROXY http://p.example.com", "PROXY prox!y,corp/x", "PROXY prox!y:80",
+                "PROXY p:80/", "PROXY p:abc", "PROXY p:", "PROXY user@p:80", "PROXY a..b:80", "PROXY .p:80", "PROXY -p:80",
+                "PROXY 10.1.1:80", "PROXY 10.1.1.300:80", "PROXY fe80::1:80", "PROXY [fe80::1:80", "PROXY [p]:80", "PROXY \u043f\u0440:80" };
+            for (int i = 0; i < bad.Length; i++)
+            {
+                Report rep;
+                Saved("function FindProxyForURL(url, host) { return \"" + bad[i] + "\"; }", out rep);
+                Check(Has(rep, "ACT_BAD_HOST") && rep.HasErrors, "rejected: " + bad[i]);
+            }
+            string[] good = { "PROXY p:80", "PROXY proxy-1.corp_a.example.com:3128; DIRECT", "PROXY 10.0.0.1:8080", "SOCKS5 [2001:db8::1]:1080",
+                "HTTPS P.example.com.:443" };
+            for (int i = 0; i < good.Length; i++)
+            {
+                Report rep;
+                string pac = Saved("function FindProxyForURL(url, host) { return \"" + good[i] + "\"; }", out rep);
+                Check(!Gate.IsBlocking(rep) && pac.Contains("return \"" + good[i] + "\""), "accepted: " + good[i]);
+            }
         }
 
         static void ParamNameChecks()

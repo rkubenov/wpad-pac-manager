@@ -76,8 +76,15 @@ press **Check**, and **Save to file**.
 ```
 WpadManager.exe --validate <file.pac>             # safety + structure + shadowing; exit 1 on errors
 WpadManager.exe --simulate <file> <url> <host>    # route trace and result
-WpadManager.exe --export <store.json> <out.pac>   # export rules from a JSON store; exit 1 (nothing written) on errors
+WpadManager.exe --export <store.json> <out.pac>   # export rules from a JSON store; exit 1 (nothing written) on errors or warnings
 WpadManager.exe --help
+```
+
+This is a windowed program, so PowerShell does not wait for it. To get the exit code in a script:
+
+```powershell
+$p = Start-Process .\WpadManager.exe -ArgumentList '--export','store.json','out.pac' -Wait -PassThru
+$p.ExitCode
 ```
 
 ## Build from source

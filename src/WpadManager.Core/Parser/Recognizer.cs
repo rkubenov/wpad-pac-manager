@@ -348,6 +348,9 @@ namespace WpadManager.Core.Parser
                 Identifier id = call.Callee as Identifier;
                 if (id == null)
                     throw new RecognizeException("call on non-identifier callee");
+                // The model holds one optional subject followed by literals, and that is the order
+                // it is written back in. Any other shape stays verbatim code: squeezing it in
+                // would reorder or drop arguments and change when the rule fires.
                 List<string> args = new List<string>();
                 string subject = null;
                 for (int i = 0; i < call.Args.Count; i++)
@@ -356,21 +359,21 @@ namespace WpadManager.Core.Parser
                     StringLit s = a as StringLit;
                     if (s != null) { args.Add(s.Value); continue; }
                     NumberLit num = a as NumberLit;
-                    if (num != null) { args.Add(num.Raw); continue; }
-                    Identifier ai = a as Identifier;
-                    if (ai != null) { if (subject == null) subject = ai.Name; continue; } // host/url placeholder
-                    CallExpr ca = a as CallExpr;
-                    if (ca != null)
+                    if (num != null)
                     {
-                        // A nested call used as the subject, e.g. isInNet(myIpAddress(), ...)
-                        // or dnsDomainIs(dnsResolve(host), ...). Keep its source text verbatim
-                        // so it both validates and round-trips back out unchanged.
-                        if (subject == null) subject = Slice(ca);
+                        if (!PacArgs.IsNumber(id.Name, num.Raw))
+                            throw new RecognizeException("unexpected number " + num.Raw + " in " + id.Name);
+                        args.Add(num.Raw);
                         continue;
                     }
-                    MemberExpr me = a as MemberExpr;
-                    if (me != null) { if (subject == null) subject = Slice(me); continue; }
-                    throw new RecognizeException("unsupported argument expression");
+                    if (i > 0) throw new RecognizeException("argument " + (i + 1) + " of " + id.Name + " is not a plain value");
+
+                    // host, url or another variable; or a nested call such as myIpAddress() or
+                    // dnsResolve(host), kept as its source text.
+                    Identifier ai = a as Identifier;
+                    if (ai != null) subject = ai.Name;
+                    else if (a is CallExpr || a is MemberExpr) subject = Slice(a);
+                    else throw new RecognizeException("unsupported argument expression");
                 }
                 Condition single = Condition.Single(id.Name, args, false);
                 single.Subject = subject;

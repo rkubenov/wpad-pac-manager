@@ -174,7 +174,9 @@ namespace WpadManager.Core.Parser
             Token kw = Next(); // return
             ReturnStatement s = new ReturnStatement();
             s.Start = kw.Start; s.Line = kw.Line;
-            if (!IsPunc(";") && !IsPunc("}") && !AtEof)
+            // A line break right after "return" ends the statement in JavaScript: the value on
+            // the next line is never returned.
+            if (!IsPunc(";") && !IsPunc("}") && !AtEof && Cur.Line == kw.Line)
                 s.Argument = ParseExpression();
             s.End = PrevToken().End; s.EndLine = PrevToken().Line;
             if (IsPunc(";")) { Token sc = Next(); s.End = sc.End; s.EndLine = sc.Line; }

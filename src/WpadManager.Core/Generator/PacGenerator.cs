@@ -221,7 +221,7 @@ namespace WpadManager.Core.Generator
                     {
                         if (!first) inner.Append(", ");
                         first = false;
-                        inner.Append(JsString(c.Args[i]));
+                        inner.Append(PacArgs.IsNumber(c.Fn, c.Args[i]) ? c.Args[i] : JsString(c.Args[i]));
                     }
                 }
                 inner.Append(')');
