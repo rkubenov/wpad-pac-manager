@@ -41,47 +41,46 @@ namespace WpadManager.App
 
         public RuleEditForm(Rule existing, string cond, string act)
         {
-            Text = existing == null ? L.T("Новое правило", "New rule") : L.T("Изменить правило", "Edit rule");
+            Text = existing == null ? "New rule" : "Edit rule";
             ClientSize = new Size(594, 531);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MinimizeBox = false; MaximizeBox = false;
 
             // ----- condition builder -----
-            Add(new Label(), L.T("Условие — конструктор:", "Condition — builder:"), 12, 12, 560, 18, FontStyle.Bold);
+            Add(new Label(), "Condition — builder:", 12, 12, 560, 18, FontStyle.Bold);
 
-            Add(new Label(), L.T("Тип:", "Type:"), 12, 40, 40, 20, FontStyle.Regular);
+            Add(new Label(), "Type:", 12, 40, 40, 20, FontStyle.Regular);
             _condType = new ComboBox();
             _condType.DropDownStyle = ComboBoxStyle.DropDownList;
             _condType.Items.AddRange(new object[] {
-                L.T("Домен (host)", "Domain (host)"),
-                L.T("URL-шаблон", "URL pattern"),
-                L.T("Подсеть клиента (CIDR)", "Client subnet (CIDR)"),
-                L.T("Простое имя (intranet)", "Plain name (intranet)") });
+                "Domain (host)",
+                "URL pattern",
+                "Client subnet (CIDR)",
+                "Plain name (intranet)" });
             _condType.SelectedIndex = 0;
             _condType.SetBounds(56, 38, 200, 24);
             _condType.SelectedIndexChanged += delegate { _condValue.Enabled = _condType.SelectedIndex != 3; };
             Controls.Add(_condType);
 
-            Add(new Label(), L.T("Значение:", "Value:"), 266, 40, 70, 20, FontStyle.Regular);
+            Add(new Label(), "Value:", 266, 40, 70, 20, FontStyle.Regular);
             _condValue = new TextBox();
             _condValue.SetBounds(338, 38, 152, 24);
             Controls.Add(_condValue);
 
             Button condInsert = new Button();
-            condInsert.Text = L.T("→ добавить", "→ add");
+            condInsert.Text = "→ add";
             condInsert.SetBounds(496, 37, 80, 26);
             condInsert.Click += delegate { InsertCondition(); };
             Controls.Add(condInsert);
 
             // Label is kept narrow so it cannot overlap (and swallow clicks on) the Clear button.
             Add(new Label(),
-                L.T("Условие — свободно редактируемый текст (значения добавляются через «или»):",
-                    "Condition — freely editable text (values are appended with OR):"),
+                "Condition — freely editable text (values are appended with OR):",
                 12, 72, 470, 18, FontStyle.Regular);
 
             Button condClear = new Button();
-            condClear.Text = L.T("Очистить", "Clear");
+            condClear.Text = "Clear";
             condClear.SetBounds(496, 68, 80, 24);
             condClear.Click += delegate { _condText.Clear(); _condText.Focus(); };
             Controls.Add(condClear);
@@ -98,9 +97,9 @@ namespace WpadManager.App
             Controls.Add(_condText);
 
             // ----- action builder -----
-            Add(new Label(), L.T("Действие — конструктор:", "Action — builder:"), 12, 242, 560, 18, FontStyle.Bold);
+            Add(new Label(), "Action — builder:", 12, 242, 560, 18, FontStyle.Bold);
 
-            Add(new Label(), L.T("Тип:", "Type:"), 12, 270, 40, 20, FontStyle.Regular);
+            Add(new Label(), "Type:", 12, 270, 40, 20, FontStyle.Regular);
             _actKind = new ComboBox();
             _actKind.DropDownStyle = ComboBoxStyle.DropDownList;
             _actKind.Items.AddRange(new object[] { "DIRECT", "PROXY", "SOCKS", "SOCKS5", "HTTPS", "HTTP" });
@@ -121,12 +120,12 @@ namespace WpadManager.App
             Controls.Add(_actFallback);
 
             Button actInsert = new Button();
-            actInsert.Text = L.T("→ в действие", "→ insert");
-            actInsert.SetBounds(476, 267, 100, 26);   // wide enough for "→ в действие" on one line
+            actInsert.Text = "→ insert";
+            actInsert.SetBounds(476, 267, 100, 26);   // wide enough for the text on one line
             actInsert.Click += delegate { _actText.Text = ComposeAction(); };
             Controls.Add(actInsert);
 
-            Add(new Label(), L.T("Действие (можно править вручную):", "Action (editable by hand):"),
+            Add(new Label(), "Action (editable by hand):",
                 12, 300, 560, 18, FontStyle.Regular);
             _actText = new TextBox();
             _actText.SetBounds(12, 320, 564, 24);
@@ -134,7 +133,7 @@ namespace WpadManager.App
             Controls.Add(_actText);
 
             // ----- meta -----
-            Add(new Label(), L.T("Комментарий:", "Comment:"), 12, 354, 90, 20, FontStyle.Regular);
+            Add(new Label(), "Comment:", 12, 354, 90, 20, FontStyle.Regular);
             // Multi-line: an imported rule can carry several comment lines, and editing the rule
             // must not glue them together.
             _comment = new TextBox();
@@ -147,7 +146,7 @@ namespace WpadManager.App
             Controls.Add(_comment);
 
             _enabled = new CheckBox();
-            _enabled.Text = L.T("Правило включено", "Rule enabled");
+            _enabled.Text = "Rule enabled";
             _enabled.SetBounds(12, 414, 200, 22);
             _enabled.Checked = existing == null ? true : existing.Enabled;
             Controls.Add(_enabled);
@@ -155,7 +154,7 @@ namespace WpadManager.App
             // ----- buttons -----
             Button ok = new Button(); ok.Text = "OK"; ok.DialogResult = DialogResult.OK;
             ok.SetBounds(400, 472, 80, 30);
-            Button cancel = new Button(); cancel.Text = L.T("Отмена", "Cancel"); cancel.DialogResult = DialogResult.Cancel;
+            Button cancel = new Button(); cancel.Text = "Cancel"; cancel.DialogResult = DialogResult.Cancel;
             cancel.SetBounds(492, 472, 84, 30);
             Controls.Add(ok); Controls.Add(cancel);
             AcceptButton = ok; CancelButton = cancel;
@@ -180,9 +179,8 @@ namespace WpadManager.App
             // Everything except "plain host name" needs a value.
             if (_condType.SelectedIndex != 3 && raw.Length == 0)
             {
-                MessageBox.Show(L.T("Введите значение (домен, URL-шаблон или подсеть).",
-                    "Enter a value (domain, URL pattern or subnet)."),
-                    L.T("Значение", "Value"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Enter a value (domain, URL pattern or subnet).",
+                    "Value", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return null;
             }
 
@@ -194,9 +192,8 @@ namespace WpadManager.App
                     string net, mask;
                     if (!ParseCidr(raw, out net, out mask))
                     {
-                        MessageBox.Show(L.T("Подсеть в формате 10.0.0.0/24 или 10.0.0.0/255.255.255.0",
-                            "Subnet as 10.0.0.0/24 or 10.0.0.0/255.255.255.0"),
-                            L.T("Подсеть", "Subnet"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show("Subnet as 10.0.0.0/24 or 10.0.0.0/255.255.255.0",
+                            "Subnet", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return null;
                     }
                     return "isInNet(myIpAddress(), \"" + net + "\", \"" + mask + "\")";
@@ -282,7 +279,7 @@ namespace WpadManager.App
         public SimulateForm(RuleSet rs)
         {
             _rs = rs;
-            Text = L.T("Симулятор", "Simulator");
+            Text = "Simulator";
             // Size the client area, not the outer window: the title bar's height differs
             // between Windows versions, and an outer Height left the Close button clipped.
             ClientSize = new Size(624, 500);
@@ -301,14 +298,13 @@ namespace WpadManager.App
             _url.TextChanged += delegate { _host.Text = ExtractHost(_url.Text); };
             _host.Text = ExtractHost(_url.Text);
             Lbl("URL:", 12, 14, 100);
-            Lbl(L.T("Host (из URL):", "Host (from URL):"), 12, 44, 100);
-            Lbl(L.T("IP клиента:", "Client IP:"), 12, 74, 100);
-            Lbl(L.T("(host берётся из URL; IP клиента нужен только для правил isInNet(myIpAddress()))",
-                    "(host comes from the URL; client IP is only needed for isInNet(myIpAddress()) rules)"),
+            Lbl("Host (from URL):", 12, 44, 100);
+            Lbl("Client IP:", 12, 74, 100);
+            Lbl("(host comes from the URL; client IP is only needed for isInNet(myIpAddress()) rules)",
                 12, 100, 600);
 
             Button run = new Button();
-            run.Text = L.T("Запустить", "Run");
+            run.Text = "Run";
             run.SetBounds(120, 124, 120, 30);
             run.Click += delegate { RunSim(); };
             Controls.Add(run);
@@ -323,7 +319,7 @@ namespace WpadManager.App
             Controls.Add(_result);
 
             Button close = new Button();
-            close.Text = L.T("Закрыть", "Close"); close.DialogResult = DialogResult.Cancel;
+            close.Text = "Close"; close.DialogResult = DialogResult.Cancel;
             close.SetBounds(528, 462, 84, 28);
             close.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             Controls.Add(close);
@@ -367,31 +363,27 @@ namespace WpadManager.App
             sb.AppendLine("HOST: " + input.Host);
             if (ip.Length > 0) sb.AppendLine("IP  : " + ip);
             sb.AppendLine();
-            sb.AppendLine(L.T("Трасса (по порядку):", "Trace (in order):"));
+            sb.AppendLine("Trace (in order):");
             for (int i = 0; i < r.Trace.Count; i++)
             {
                 SimStep s = r.Trace[i];
-                string who = s.Order >= 0 ? L.T("правило ", "rule ") + s.Order : L.T("код     ", "code   ");
-                sb.AppendLine("  " + who + "  [" + s.Result + "]  " + s.Reason);
+                sb.AppendLine("  " + s.Label() + "  " + s.Reason);
             }
             sb.AppendLine();
             if (r.Error != null)
             {
-                sb.AppendLine("⚠ " + L.T("Файл завершится с ошибкой: ", "The file fails: ") + r.Error);
-                sb.AppendLine(L.T("Браузер тогда не использует файл и обычно подключается напрямую.",
-                    "The browser then ignores the file and usually connects directly."));
+                sb.AppendLine("⚠ The file fails: " + r.Error);
+                sb.AppendLine("The browser then ignores the file and usually connects directly.");
                 _result.Text = sb.ToString();
                 return;
             }
             sb.AppendLine(r.Matched != null
-                ? ("➤ " + L.T("Сработало правило ", "Matched rule ") + r.Matched.Order)
-                : r.CodeLine > 0 ? ("➤ " + L.T("Сработал код в строке ", "Matched code on line ") + r.CodeLine)
-                : ("➤ " + L.T("Сработало: <по умолчанию>", "Matched: <default>")));
-            sb.AppendLine("➤ " + L.T("Прокси: ", "Proxy: ") + r.ActionString());
+                ? ("➤ Matched rule " + r.Matched.Order)
+                : r.CodeLine > 0 ? ("➤ Matched code on line " + r.CodeLine)
+                : ("➤ Matched: <default>"));
+            sb.AppendLine("➤ Proxy: " + r.ActionString());
             if (r.HasIndeterminateBeforeMatch)
-                sb.AppendLine("\n⚠ " + L.T(
-                    "Есть правило или код, результат которых здесь неизвестен (нет IP клиента / DNS / время), — в реальной сети результат может отличаться. Укажите IP клиента, если используются правила по подсети.",
-                    "Some rule or code is indeterminate (no client IP / DNS / time) — the real network result may differ. Provide the client IP if subnet rules are used."));
+                sb.AppendLine("\r\n⚠ Some rule or code is indeterminate (no client IP / DNS / time) — the real network result may differ. Provide the client IP if subnet rules are used.");
             _result.Text = sb.ToString();
         }
     }
@@ -401,7 +393,7 @@ namespace WpadManager.App
     {
         public RestoreForm(VersionEntry version, string file, bool unsavedEdits, System.Collections.Generic.List<string> diff)
         {
-            Text = L.T("Восстановить версию?", "Restore version?");
+            Text = "Restore version?";
             ClientSize = new Size(760, 480);
             MinimumSize = new Size(560, 360);
             StartPosition = FormStartPosition.CenterParent;
@@ -413,7 +405,7 @@ namespace WpadManager.App
             changes.Font = new Font(FontFamily.GenericMonospace, 9f);
             changes.Dock = DockStyle.Fill;
             changes.Text = diff.Count == 0
-                ? L.T("Отличий нет: правила совпадают с текущими.", "No differences: the rules are the same as now.")
+                ? "No differences: the rules are the same as now."
                 : string.Join("\r\n", diff.ToArray());
 
             Label head = new Label();
@@ -421,18 +413,17 @@ namespace WpadManager.App
             head.Height = 104;
             head.Padding = new Padding(10, 10, 10, 4);
             head.UseMnemonic = false;
-            head.Text = L.T("Версия: ", "Version: ") + version.Timestamp + "  " + version.Author + "  " + version.Note + "\n" +
-                L.T("Будет перезаписан файл: ", "This file will be overwritten: ") + file + "\n" +
-                (unsavedEdits ? L.T("Ваши несохранённые правки попадут в историю отдельной версией.",
-                    "Your unsaved edits will be kept in the history as a version of their own.") + "\n" : "") +
-                L.T("Что изменится («-» исчезнет, «+» появится):", "What changes (“-” goes away, “+” appears):");
+            head.Text = "Version: " + version.Timestamp + "  " + version.Author + "  " + version.Note + "\n" +
+                "This file will be overwritten: " + file + "\n" +
+                (unsavedEdits ? "Your unsaved edits will be kept in the history as a version of their own." + "\n" : "") +
+                "What changes (“-” goes away, “+” appears):";
 
             Panel bottom = new Panel(); bottom.Dock = DockStyle.Bottom; bottom.Height = 46;
             bottom.Width = ClientSize.Width;   // the right-anchored buttons are placed against this
-            Button ok = new Button(); ok.Text = L.T("Восстановить и перезаписать файл", "Restore and overwrite the file");
+            Button ok = new Button(); ok.Text = "Restore and overwrite the file";
             ok.DialogResult = DialogResult.OK;
             ok.SetBounds(bottom.Width - 354, 9, 240, 28);
-            Button cancel = new Button(); cancel.Text = L.T("Отмена", "Cancel"); cancel.DialogResult = DialogResult.Cancel;
+            Button cancel = new Button(); cancel.Text = "Cancel"; cancel.DialogResult = DialogResult.Cancel;
             cancel.SetBounds(bottom.Width - 104, 9, 94, 28);
             ok.Anchor = cancel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             bottom.Controls.Add(ok); bottom.Controls.Add(cancel);
@@ -457,7 +448,7 @@ namespace WpadManager.App
         public HistoryForm(Store store)
         {
             _store = store;
-            Text = L.T("История версий", "Version history");
+            Text = "Version history";
             ClientSize = new Size(664, 421);
             StartPosition = FormStartPosition.CenterParent;
 
@@ -468,16 +459,16 @@ namespace WpadManager.App
             {
                 VersionEntry v = _store.Versions[i];
                 int rules = v.Snapshot != null ? v.Snapshot.Rules.Count : 0;
-                _list.Items.Add(v.Timestamp + "  " + v.Author + "  (" + rules + L.T(" правил)  ", " rules)  ") +
+                _list.Items.Add(v.Timestamp + "  " + v.Author + "  (" + rules + " rules)  " +
                     (v.Note != null ? v.Note : ""));
             }
             Controls.Add(_list);
 
             Panel bottom = new Panel(); bottom.Dock = DockStyle.Bottom; bottom.Height = 46;
-            Button rollback = new Button(); rollback.Text = L.T("Восстановить выбранный вариант", "Restore selected version");
+            Button rollback = new Button(); rollback.Text = "Restore selected version";
             rollback.SetBounds(10, 9, 240, 28);
             rollback.Click += delegate { DoRollback(); };
-            Button close = new Button(); close.Text = L.T("Закрыть", "Close"); close.DialogResult = DialogResult.Cancel;
+            Button close = new Button(); close.Text = "Close"; close.DialogResult = DialogResult.Cancel;
             close.SetBounds(576, 9, 84, 28);
             bottom.Controls.Add(rollback); bottom.Controls.Add(close);
             Controls.Add(bottom);

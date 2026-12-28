@@ -20,7 +20,7 @@ namespace WpadManager.Core.Generator
         // Same output as Generate, but also reports the 1-based source line on which each
         // rule's statement is emitted (lineToOrder[line] = rule.Order). This lets line-based
         // findings from the security pass be attributed back to the rule the operator sees,
-        // so the UI can say "правило N" instead of "строка N".
+        // so the UI can say "rule N" instead of "line N".
         public static string Generate(RuleSet rs, out Dictionary<int, int> lineToOrder)
         {
             lineToOrder = new Dictionary<int, int>();
