@@ -78,6 +78,7 @@ press **Check**, and **Save to file**.
 WpadManager.exe --validate <file.pac>             # safety + structure + shadowing; exit 1 on errors
 WpadManager.exe --simulate <file> <url> <host>    # route trace and result
 WpadManager.exe --export <store.json> <out.pac>   # export rules from a JSON store; exit 1 (nothing written) on errors or warnings
+WpadManager.exe --validate <file.pac> --allowed <lists.json>   # also for --export; default: wpad-allowed.json next to the exe
 WpadManager.exe --help
 WpadManager.exe --version
 ```
@@ -149,9 +150,29 @@ Plain, human-readable JSON, created next to the app and next to each file:
 
 - `wpad-workspace.json` (next to the `.exe`) — open files, active file, theme. A file that
   cannot be opened at startup stays in the list, marked ⚠; select it to try again.
+- `wpad-allowed.json` (next to the `.exe`) — allowed domains and proxies, see below.
 - `<name>.dat.history.json` (next to each file) — that file's version snapshots and audit log.
 
 These are git-ignored in this repo (they hold environment-specific data).
+
+## Allowed domains and proxies
+
+**Settings → Allowed domains and proxies…** holds two lists. **Check** then reports every domain and
+proxy that is not listed, and such a file cannot be saved, exported or restored. An empty list is not
+checked. **Add from the open file** fills the lists from a file you trust.
+
+```json
+{ "Domains": ["example.com"], "Proxies": ["proxy.example.com:3128", "backup.example.com"] }
+```
+
+- `example.com` includes its subdomains. A pattern that names no domain, such as `*ads*`, must be
+  listed as it is written.
+- A proxy without a port allows any port. The type (PROXY, SOCKS, HTTPS) is not compared.
+- Loops, lists and functions in the file are followed too. A returned proxy that is put together in a way
+  the check cannot follow is reported, not passed over.
+- Not compared: IP addresses in conditions, disabled rules, and regular expressions (listed as information).
+- Also not considered: a missing value joined to text, such as `"PROXY " + list[9]` past the end of the list.
+- A broken `wpad-allowed.json` is an error: it never switches the check off.
 
 ## Contributing
 

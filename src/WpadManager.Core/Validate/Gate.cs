@@ -15,16 +15,23 @@ namespace WpadManager.Core.Validate
     {
         public static Report Check(RuleSet rs, out string pac)
         {
+            return Check(rs, null, out pac);
+        }
+
+        // allowed: the approved domains and proxies; null = not compared.
+        public static Report Check(RuleSet rs, AllowedLists allowed, out string pac)
+        {
             Report rep = new Report();
 
-            // The safety pass reports by line; translate those lines back to the rule the
+            // These passes report by line; translate those lines back to the rule the
             // operator sees, so findings read "rule N".
             Dictionary<int, int> lineToOrder;
             pac = PacGenerator.Generate(rs, out lineToOrder);
-            Report safety = Safety.Analyze(pac);
-            for (int i = 0; i < safety.Findings.Count; i++)
+            Report byLine = Safety.Analyze(pac);
+            Append(byLine, AllowedCheck.Analyze(pac, allowed));
+            for (int i = 0; i < byLine.Findings.Count; i++)
             {
-                Finding f = safety.Findings[i];
+                Finding f = byLine.Findings[i];
                 int order;
                 if (f.Order < 0 && f.Line > 0 && lineToOrder.TryGetValue(f.Line, out order))
                 {

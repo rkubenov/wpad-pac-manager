@@ -4,6 +4,7 @@ using System.Windows.Forms;
 using WpadManager.Core.Model;
 using WpadManager.Core.Simulate;
 using WpadManager.Core.Storage;
+using WpadManager.Core.Validate;
 
 namespace WpadManager.App
 {
@@ -385,6 +386,109 @@ namespace WpadManager.App
             if (r.HasIndeterminateBeforeMatch)
                 sb.AppendLine("\r\n⚠ Some rule or code is indeterminate (no client IP / DNS / time) — the real network result may differ. Provide the client IP if subnet rules are used.");
             _result.Text = sb.ToString();
+        }
+    }
+
+    // The approved domains and proxies, one entry per line.
+    internal class AllowedForm : Form
+    {
+        public AllowedLists Lists;   // set when the dialog closes with OK
+        private readonly string _pac;
+        private readonly TextBox _domains, _proxies;
+
+        // pac: the text of the open file, or null when there is none.
+        public AllowedForm(AllowedLists lists, string pac)
+        {
+            _pac = pac;
+            Text = "Allowed domains and proxies";
+            ClientSize = new Size(624, 470);
+            MinimumSize = Size;
+            StartPosition = FormStartPosition.CenterParent;
+            MinimizeBox = false; MaximizeBox = false;
+
+            Lbl("The check reports every domain and proxy that is not listed here, and a file with such findings\n" +
+                "cannot be saved or exported. An empty list is not checked. DIRECT is always allowed.", 12, 10, 600, 36);
+            Lbl("Domains (example.com includes its subdomains):", 12, 54, 296, 18);
+            Lbl("Proxies (host:port, or host for any port):", 316, 54, 296, 18);
+            _domains = Box(12, lists.Domains);
+            _proxies = Box(316, lists.Proxies);
+
+            Button add = new Button(); add.Text = "Add from the open file";
+            add.SetBounds(12, 430, 180, 28);
+            add.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            add.Enabled = pac != null;
+            add.Click += delegate { AddFromFile(); };
+            Button ok = new Button(); ok.Text = "OK";
+            ok.SetBounds(436, 430, 84, 28);
+            ok.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            ok.Click += delegate
+            {
+                AllowedLists read = ReadBoxes();
+                if (read == null) return;
+                Lists = read;
+                DialogResult = DialogResult.OK;
+            };
+            Button cancel = new Button(); cancel.Text = "Cancel"; cancel.DialogResult = DialogResult.Cancel;
+            cancel.SetBounds(528, 430, 84, 28);
+            cancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            Controls.Add(add); Controls.Add(ok); Controls.Add(cancel);
+            CancelButton = cancel;
+            Dpi.Scale(this);
+            Theme.Apply(this);
+        }
+
+        private void Lbl(string text, int x, int y, int w, int h)
+        {
+            Label l = new Label(); l.Text = text; l.SetBounds(x, y, w, h); Controls.Add(l);
+        }
+
+        private TextBox Box(int x, System.Collections.Generic.List<string> lines)
+        {
+            TextBox t = new TextBox();
+            t.Multiline = true; t.AcceptsReturn = true; t.WordWrap = false;
+            t.MaxLength = 0;   // no limit
+            t.ScrollBars = ScrollBars.Vertical;
+            t.Font = new Font(FontFamily.GenericMonospace, 9f);
+            t.SetBounds(x, 74, 296, 344);
+            t.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
+            t.Text = string.Join("\r\n", lines.ToArray());
+            t.Select(0, 0);
+            Controls.Add(t);
+            return t;
+        }
+
+        // Null when a line is not a valid entry; it is then selected and explained.
+        private AllowedLists ReadBoxes()
+        {
+            AllowedLists lists = new AllowedLists();
+            foreach (TextBox box in new TextBox[] { _domains, _proxies })
+            {
+                string[] lines = box.Text.Replace("\r\n", "\n").Split('\n');
+                int at = 0;
+                foreach (string line in lines)
+                {
+                    string why = box == _domains ? lists.AddDomain(line) : lists.AddProxy(line);
+                    if (why != null)
+                    {
+                        box.Focus();
+                        box.Select(at, line.Length);
+                        box.ScrollToCaret();
+                        MessageBox.Show(this, "“" + line.Trim() + "”: " + why + ".", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return null;
+                    }
+                    at += line.Length + 2;
+                }
+            }
+            return lists;
+        }
+
+        private void AddFromFile()
+        {
+            AllowedLists lists = ReadBoxes();
+            if (lists == null) return;
+            lists.AddFrom(AllowedCheck.Scan(_pac));
+            _domains.Text = string.Join("\r\n", lists.Domains.ToArray());
+            _proxies.Text = string.Join("\r\n", lists.Proxies.ToArray());
         }
     }
 

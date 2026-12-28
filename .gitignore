@@ -6,6 +6,7 @@ build/out/
 *.history.json
 wpad-store.json
 wpad-workspace.json
+wpad-allowed.json
 
 # Generated office docs (may contain environment-specific examples)
 docs/
