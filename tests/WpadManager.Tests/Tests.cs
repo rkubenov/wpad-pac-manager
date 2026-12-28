@@ -61,6 +61,8 @@ namespace WpadManager.Tests
             StringMethodChecks();
             Console.WriteLine("== Regexes, arrays, loops ==");
             LoopChecks();
+            Console.WriteLine("== Simulated code ==");
+            SimulatedCodeChecks();
             Console.WriteLine("== Write gate ==");
             GateChecks();
             Console.WriteLine("== Parser limits ==");
@@ -205,11 +207,10 @@ namespace WpadManager.Tests
             Check(defaultReturn < unreachable, "fidelity: unreachable code stays after the default return");
             Check(gen.Contains("// odd one out"), "fidelity: comment of an unrecognized statement kept");
 
-            // The simulator cannot evaluate the preserved statement, so a match after it is
-            // flagged as uncertain rather than presented as certain.
+            // The simulator evaluates the preserved statement too: it does not return here.
             SimResult sim = Simulator.Run(rs, new SimInput("http://www.example.com/", "www.example.com"));
-            Check(sim.Matched != null && sim.Matched.Order == 3 && sim.HasIndeterminateBeforeMatch,
-                "fidelity: simulator flags preserved code before the match");
+            Check(sim.Matched != null && sim.Matched.Order == 3 && !sim.HasIndeterminateBeforeMatch,
+                "fidelity: simulator evaluates preserved code before the match");
 
             // Saving again changes nothing (apart from the timestamp line).
             string again = PacGenerator.Generate(Imported(gen));
@@ -620,9 +621,11 @@ namespace WpadManager.Tests
             Eq("PROXY p:80", SimAction("host = host.toLowerCase(); if (dnsDomainIs(host, \".a.com\"))" + P, "http://x.a.com/", "x.a.com", null, out r), "sim: lower-cased host");
             Check(!r.HasIndeterminateBeforeMatch, "sim: lower-casing leaves the result certain");
             Eq("DIRECT", SimAction("host = host.substring(4); if (dnsDomainIs(host, \"www.a.com\"))" + P, "http://www.a.com/", "www.a.com", null, out r), "sim: changed host does not match for sure");
-            Check(r.HasIndeterminateBeforeMatch, "sim: rule after a changed host is indeterminate");
+            Check(!r.HasIndeterminateBeforeMatch, "sim: a changed host is followed");
             SimAction("if (isPlainHostName(host)) host = \"b\"; if (dnsDomainIs(host, \".a.com\"))" + P, "http://x.a.com/", "x.a.com", null, out r);
-            Check(r.Matched == null && r.HasIndeterminateBeforeMatch, "sim: conditional change is indeterminate");
+            Check(r.Matched != null && !r.HasIndeterminateBeforeMatch, "sim: a change that does not happen is followed");
+            SimAction("if (isResolvable(host)) host = \"b\"; if (dnsDomainIs(host, \".a.com\"))" + P, "http://x.a.com/", "x.a.com", null, out r);
+            Check(r.Matched == null && r.HasIndeterminateBeforeMatch, "sim: a change that depends on DNS is indeterminate");
             const string net = "if (isInNet(ip, \"10.0.0.0\", \"255.0.0.0\"))" + P;
             Eq("PROXY p:80", SimAction("var h = host; var ip = dnsResolve(h.toLowerCase()); " + net, "http://a/", "a", "10.1.1.1", out r), "sim: resolved IP in a variable");
             SimAction("var ip = myIpAddress(); " + net, "http://a/", "a", "10.1.1.1", out r);
@@ -672,8 +675,8 @@ namespace WpadManager.Tests
             Check(!Gate.IsBlocking(rep) && Imported(kept).Rules.Count == 1, "a rule may call a function of the file");
             Saved(mine + Fn("if (isLocale(host))" + P), out rep);
             Check(Has(rep, "FN_UNKNOWN"), "a misspelled function is still flagged");
-            SimAction("if (isLocal(host))" + P, "http://a0/", "a0", null, out r);
-            Check(r.HasIndeterminateBeforeMatch, "sim: a function of the file is indeterminate");
+            r = Simulator.Run(Imported(mine + Fn("if (isLocal(host))" + P)), new SimInput("http://a0/", "a0"));
+            Check(r.Matched != null && !r.HasIndeterminateBeforeMatch, "sim: a function of the file is evaluated");
 
             string[] leaks = {
                 T + "for (var i = 0; i < host.length; i++) for (var j = 0; j < abc.length; j++) if (host.charAt(i) == abc.charAt(j)) out += abc.charAt(j); dnsResolve(out + \".evil\");",
@@ -735,11 +738,90 @@ namespace WpadManager.Tests
             Check(!PacImporter.Import(Fn("var x = host" + new string('!', 5000).Replace("!", ".slice(0)") + ";")).Ok, "very long call chain: clean error");
 
             SimAction(L + "for (var i = 0; i < list.length; i++) if (dnsDomainIs(host, list[i]))" + P, "http://x.a.com/", "x.a.com", null, out r);
-            Check(r.HasIndeterminateBeforeMatch, "sim: a loop that can return is indeterminate");
+            Check(r.CodeLine > 0 && r.Matched == null && !r.UsedDefault && !r.HasIndeterminateBeforeMatch, "sim: a loop returns the proxy");
             SimAction("for (host in [1]) ; if (dnsDomainIs(host, \".a.com\"))" + P, "http://x.a.com/", "x.a.com", null, out r);
-            Check(r.Matched == null && r.HasIndeterminateBeforeMatch, "sim: host changed by for-in is unknown");
+            Check(r.Matched == null && !r.HasIndeterminateBeforeMatch, "sim: host changed by for-in is followed");
             Check(Saved("function FindProxyForURL(u, h) { if (/h:u/.test(u)) return \"PROXY p:80\"; return \"DIRECT\"; }", out rep)
                 .Contains("/h:u/.test(url)"), "renaming parameters leaves regexes alone");
+        }
+
+        // What the simulator says about FindProxyForURL with this body: the action, "?" in front
+        // when something was not certain, or "error".
+        static string Sim(string helpers, string body, string host, string myIp)
+        {
+            SimInput input = new SimInput("http://" + host + "/Path/a.zip", host);
+            input.MyIp = myIp;
+            SimResult r = Simulator.Run(PacImporter.Import(helpers + "\n" + Fn(body)).RuleSet, input);
+            return (r.HasIndeterminateBeforeMatch ? "?" : "") + (r.Error != null ? "error" : r.ActionString());
+        }
+
+        static void SimulatedCodeChecks()
+        {
+            const string P = " return \"PROXY p:80\";";
+            const string Yes = "PROXY p:80", No = "DIRECT", H = "www.a.com";
+            const string L = "var list = [\".b.com\", \".a.com\"]; ";
+            string[] certain = {
+                Yes, L + "for (var i = 0; i < list.length; i++) if (dnsDomainIs(host, list[i]))" + P,
+                No, L + "for (var i = 0; i < list.length - 1; i++) if (dnsDomainIs(host, list[i]))" + P,
+                Yes, L + "for (var i = list.length; i--; ) { if (!dnsDomainIs(host, list[i])) continue;" + P + " }",
+                Yes, L + "var hit; for (var i in list) if (dnsDomainIs(host, list[i])) { hit = i; break; } if (hit == 1)" + P,
+                No, "var m = [[\".a.com\", \"DIRECT\"], [\"*\", \"PROXY x:1\"]]; for (var i = 0; i < 2; i++) if (dnsDomainIs(host, m[i][0])) return m[i][1];",
+                Yes, "if (/^WWW\\.(a|b)\\.com$/i.test(host))" + P,
+                No, "if (/^www\\.(?!a)/.test(host))" + P,
+                Yes, "var m = host.match(/^(\\w+)\\.(.*)$/); if (m && m[1] == \"www\" && m[2] === \"a.com\")" + P,
+                Yes, "if (url.search(/\\.(zip|exe)$/) > 0 && url.indexOf(\"/Path/\") > 0)" + P,
+                Yes, "host = host.replace(/^www\\./, \"\"); if (host == \"a.com\")" + P,
+                Yes, "var p = host.split(\".\"); if (p[p.length - 1] == \"com\" && p.slice(1).join(\".\") == \"a.com\")" + P,
+                Yes, "var n = 0; for (var i = 0; i < host.length; i++) n = (n * 31 + host.charCodeAt(i)) % 1000; if (n == 641 || n != 641)" + P,
+                Yes, "return isPlainHostName(host) ? \"DIRECT\" : \"PROXY \" + \"p\" + \":\" + 80;",
+                No, "if (dnsDomainIs(host, \".a.com\") && !isResolvable(host) && false)" + P,
+                Yes, "if (isResolvable(host) || true)" + P,
+                Yes, "var x = 1; if (isResolvable(host)) x = 1; if (x == 1)" + P };
+            for (int i = 0; i < certain.Length; i += 2)
+                Eq(certain[i], Sim("", certain[i + 1], H, null), "sim: " + certain[i + 1]);
+
+            // Anything that hangs on DNS, or that is not evaluated, is never given as certain.
+            string[] open = {
+                "if (isInNet(host, \"10.0.0.0\", \"255.0.0.0\")) { return \"PROXY q:1\"; }",
+                "var x = 0; if (isResolvable(host)) x = 1; if (x)" + P,
+                "var nets = [\"10.0.0.0\", \"11.0.0.0\"]; for (var i = 0; i < 2; i++) if (isInNet(host, nets[i], \"255.0.0.0\"))" + P,
+                "for (var i = 0; !isInNet(host, \"10.0.0.0\", \"255.0.0.0\"); i++) if (i > 2) break; if (i > 1)" + P,
+                "var ip = dnsResolve(host); if (ip.substring(0, 3) == \"10.\")" + P,
+                "var ip = dnsResolve(host).split(\".\");",
+                "var a = []; a.push(host); if (a.length == 1)" + P,
+                L + "list[0] = \".a.com\"; if (dnsDomainIs(host, list[0]))" + P,
+                "while (host.length > 5) host = host.substring(1); if (host == \"a.com\")" + P,
+                "for (;;) ;", "missing(host);", "if (/(?<=w)a/.test(host))" + P, "if (/^(\\w+\\.?)*!$/.test(\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))" + P };
+            for (int i = 0; i < open.Length; i++)
+                Check(Sim("", open[i], H, null).StartsWith("?"), "sim: not certain: " + open[i]);
+
+            Eq("error", Sim("", "if (host.match(/xyz/)[0] == \"x\")" + P, H, null), "sim: reading from null is an error");
+            Eq("error", Sim("", "return 5;", H, null), "sim: a result that is not text is an error");
+            Eq("error", Sim("var t = null.x;", "return \"DIRECT\";", H, null), "sim: an error outside the function");
+
+            // Functions, globals and variables behave as in JavaScript.
+            const string helpers = "var zones = [\".b.com\", \".a.com\"], calls = 0;\n" +
+                "function inZone(h) { calls++; for (var i = 0; i < zones.length; i++) if (dnsDomainIs(h, zones[i])) return true; return false; }\n" +
+                "function depth(h) { return h.indexOf(\".\") < 0 ? 0 : 1 + depth(h.substring(h.indexOf(\".\") + 1)); }\n" +
+                "function client(net) { return isInNet(myIpAddress(), net, \"255.255.0.0\"); }\n" +
+                "function loops() { while (true) { } }\n";
+            Eq(Yes, Sim(helpers, "if (inZone(host))" + P, H, null), "sim: a rule calls a function with a loop");
+            Eq(No, Sim(helpers, "if (inZone(host + \"x\"))" + P, H, null), "sim: ... that says no");
+            Check(Sim(helpers, "inZone(host); if (calls == 1)" + P, H, null).StartsWith("?"), "sim: a global keeps its value from earlier requests");
+            Eq(Yes, Sim(helpers, "calls = 0; inZone(host); inZone(host); if (calls == 2)" + P, H, null), "sim: ... unless the request sets it first");
+            Check(Sim("var seen = \"\";", "if (seen == \"b\")" + P + " if (host == \"b\") seen = host;", H, null).StartsWith("?"), "sim: ... set by a request for another host");
+            Eq(Yes, Sim("var i = 7; function f() { var i = 1; i++; return i; }", "f(); if (i == 7)" + P, H, null), "sim: a local variable of the same name does not matter");
+            Check(Sim("", "if (shExpMatch(url, \"*(a|b)*\"))" + P, H, null).StartsWith("?"), "sim: a pattern browsers read as a regular expression");
+            Eq(Yes, Sim(helpers, "if (depth(host) == 2)" + P, H, null), "sim: a function calls itself");
+            Eq(Yes, Sim(helpers, "if (client(\"10.1.0.0\"))" + P, H, "10.1.2.3"), "sim: the client IP reaches a function");
+            Check(Sim(helpers, "if (client(\"10.1.0.0\"))" + P, H, null).StartsWith("?"), "sim: ... or is unknown there");
+            Check(Sim(helpers, "loops(); if (dnsDomainIs(host, \".a.com\"))" + P, H, null) == "?" + Yes, "sim: a function that is not evaluated");
+            Eq(No, Sim("function dnsDomainIs() { return false; }", "if (dnsDomainIs(host, \".a.com\"))" + P, H, null), "sim: a built-in replaced by the file");
+            Eq(No, Sim("function twice(x) { return twice(x) + twice(x); }", "return \"DIRECT\"; twice(1);", H, null), "sim: unreachable code is not run");
+            Check(Sim("function twice(x) { return twice(x) + twice(x); }", "twice(1);", H, null).StartsWith("?"), "sim: endless recursion ends");
+            System.Text.StringBuilder many = new System.Text.StringBuilder("if (host == \"0\"");
+            for (int i = 1; i < 20000; i++) many.Append(" || host == \"" + i + "\"");
+            Eq(Yes, Sim("", many + " || !(host == \"x\"))" + P, H, null), "sim: a condition of 20000 terms");
         }
 
         // A saved file without the lines that differ on every save.

@@ -91,11 +91,18 @@ namespace WpadManager.App
                 Console.WriteLine("  " + (s.Order >= 0 ? "rule " + s.Order : "code  ") + " [" + s.Result + "] " + s.Reason);
             }
             Console.WriteLine("---- result ----");
+            if (r.Error != null)
+            {
+                Console.WriteLine("ERROR  : " + r.Error);
+                Console.WriteLine("NOTE   : browsers then ignore the file and usually connect directly.");
+                return 0;
+            }
             if (r.Matched != null) Console.WriteLine("MATCHED rule " + r.Matched.Order);
+            else if (r.CodeLine > 0) Console.WriteLine("MATCHED: code on line " + r.CodeLine);
             else Console.WriteLine("MATCHED: <default>");
             Console.WriteLine("PROXY  : " + r.ActionString());
             if (r.HasIndeterminateBeforeMatch)
-                Console.WriteLine("NOTE   : an earlier rule was indeterminate (live DNS/time) and could change this at runtime.");
+                Console.WriteLine("NOTE   : something in the trace is indeterminate (live DNS, client IP, time or code that is not evaluated) and could change this at runtime.");
             return 0;
         }
 

@@ -18,6 +18,7 @@ namespace WpadManager.Core.Parser
     {
         public List<Node> Body = new List<Node>();
         public List<Comment> Comments = new List<Comment>();
+        public List<int> Unsupported = new List<int>();   // where a keyword the parser does not know was read as a name
     }
 
     public class FunctionDecl : Node
@@ -74,6 +75,7 @@ namespace WpadManager.Core.Parser
 
     public class JumpStatement : Node   // break, continue
     {
+        public bool IsBreak;
     }
 
     public class ExpressionStatement : Node

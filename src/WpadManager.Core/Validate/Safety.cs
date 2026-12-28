@@ -378,7 +378,7 @@ namespace WpadManager.Core.Validate
         }
 
         // Enumerate the direct child nodes of any AST node (structural, type-driven).
-        private static List<Node> Children(Node n)
+        internal static List<Node> Children(Node n)
         {
             List<Node> list = new List<Node>();
 
