@@ -63,10 +63,11 @@ namespace WpadManager.Core.Validate
             Report report = new Report();
             if (rs == null) return report;
 
+            HashSet<string> own = OwnFunctions(rs);
             for (int i = 0; i < rs.Rules.Count; i++)
             {
                 Rule r = rs.Rules[i];
-                if (r.Condition != null) ValidateCondition(r.Condition, r, report, true);
+                if (r.Condition != null) ValidateCondition(r.Condition, r, own, report, true);
                 ValidateAction(r.Action, r.Id, r.Order, report);
             }
 
@@ -77,9 +78,29 @@ namespace WpadManager.Core.Validate
             return report;
         }
 
+        // Functions the file defines itself, outside FindProxyForURL. A rule may call them; what
+        // they do is checked by the safety pass.
+        private static HashSet<string> OwnFunctions(RuleSet rs)
+        {
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < rs.Unparsed.Count; i++)
+            {
+                UnparsedBlock ub = rs.Unparsed[i];
+                if (ub.RawText == null || ub.Reason == null || !ub.Reason.StartsWith("Top-level", StringComparison.Ordinal)) continue;
+                try
+                {
+                    foreach (Node n in JsParser.ParseSource(ub.RawText).Body)
+                        if (n is FunctionDecl && ((FunctionDecl)n).Name != null) names.Add(((FunctionDecl)n).Name);
+                }
+                catch (ParseError) { }   // reported by the safety pass
+                catch (LexError) { }
+            }
+            return names;
+        }
+
         // root=true means this node is allowed to be a non-predicate-driving point only
         // if it is itself a predicate; composites recurse with root=false on children.
-        private static void ValidateCondition(Condition c, Rule r, Report report, bool root)
+        private static void ValidateCondition(Condition c, Rule r, HashSet<string> own, Report report, bool root)
         {
             if (c == null) return;
 
@@ -92,7 +113,7 @@ namespace WpadManager.Core.Validate
                     return;
                 }
                 for (int i = 0; i < c.Children.Count; i++)
-                    ValidateCondition(c.Children[i], r, report, false);
+                    ValidateCondition(c.Children[i], r, own, report, false);
                 return;
             }
 
@@ -110,6 +131,7 @@ namespace WpadManager.Core.Validate
             string fn = c.Fn;
             if (!PacFunctions.IsKnown(fn))
             {
+                if (fn != null && own.Contains(fn)) return;
                 string suggest = Levenshtein.NearestKnown(fn, PacFunctions.All);
                 string msg = "Unknown PAC function '" + fn + "'.";
                 if (suggest != null) msg += " Did you mean '" + suggest + "'?";

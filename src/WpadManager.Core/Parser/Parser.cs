@@ -23,6 +23,18 @@ namespace WpadManager.Core.Parser
         // such as "a || b || c ..." are parsed iteratively and do not count.
         private const int MaxDepth = 200;
         private int _depth;
+        private int _loops;   // loops around the current statement, within its function
+
+        // Reserved words the subset parser has no grammar for. It would misread them as
+        // plain identifiers (e.g. `while (x) {}` as a call to "while"), so seeing one
+        // means our AST no longer matches what the browser executes. Safety reports them.
+        internal static readonly HashSet<string> UnsupportedKeywords = new HashSet<string>(new string[] {
+            "new", "delete", "typeof", "void", "in", "instanceof", "while", "for", "do",
+            "switch", "case", "default", "break", "continue", "try", "catch", "finally",
+            "throw", "with", "class", "const", "let", "yield", "await", "export",
+            "debugger", "super", "extends", "function", "else", "arguments" }, StringComparer.Ordinal);
+
+        private bool _sawUnsupported;
 
         public JsParser(List<Token> tokens) { _t = tokens; _p = 0; }
 
@@ -111,7 +123,18 @@ namespace WpadManager.Core.Parser
             if (IsIdent("if")) return ParseIf();
             if (IsIdent("return")) return ParseReturn();
             if (IsIdent("var")) return ParseVar();
+            if (IsIdent("for")) return ParseFor();
+            if (IsIdent("break") || IsIdent("continue")) return ParseJump();
             return ParseExpressionStatement();
+        }
+
+        // Take the ";" that ends a statement. It may be left out only before "}", at the end of
+        // the file or at a line break; a browser rejects the whole file otherwise.
+        private void EndStatement(Node s)
+        {
+            if (IsPunc(";")) { Token sc = Next(); s.End = sc.End; s.EndLine = sc.Line; }
+            else if (!IsPunc("}") && !AtEof && Cur.Line == PrevToken().Line && !_sawUnsupported)
+                throw new ParseError("Expected ';' but found '" + Cur.Text + "'", Cur.Start, Cur.Line);
         }
 
         private FunctionDecl ParseFunctionDecl()
@@ -128,7 +151,10 @@ namespace WpadManager.Core.Parser
                 else break;
             }
             Expect(")");
+            int outer = _loops;
+            _loops = 0;
             fn.Body = ParseBlock();
+            _loops = outer;
             fn.End = fn.Body.End; fn.EndLine = fn.Body.EndLine;
             return fn;
         }
@@ -179,11 +205,87 @@ namespace WpadManager.Core.Parser
             if (!IsPunc(";") && !IsPunc("}") && !AtEof && Cur.Line == kw.Line)
                 s.Argument = ParseExpression();
             s.End = PrevToken().End; s.EndLine = PrevToken().Line;
-            if (IsPunc(";")) { Token sc = Next(); s.End = sc.End; s.EndLine = sc.Line; }
+            EndStatement(s);
+            return s;
+        }
+
+        private Node ParseFor()
+        {
+            Token kw = Next(); // for
+            Expect("(");
+            List<Node> init = new List<Node>();
+            if (IsIdent("var")) init.Add(ParseVarNames());
+            else if (!IsPunc(";")) init = ParseExpressionList();
+
+            Node result;
+            if (IsIdent("in"))
+            {
+                VarStatement vs = init.Count == 1 ? init[0] as VarStatement : null;
+                if (init.Count != 1 || !(init[0] is Identifier || (vs != null && vs.Names.Count == 1 && vs.Inits[0] == null)))
+                    throw new ParseError("Unsupported form of for...in", kw.Start, kw.Line);
+                Next();
+                ForInStatement fi = new ForInStatement();
+                fi.Target = init[0];
+                fi.Obj = ParseExpression();
+                Expect(")");
+                fi.Body = ParseLoopBody();
+                result = fi;
+            }
+            else
+            {
+                ForStatement f = new ForStatement();
+                f.Init = init;
+                Expect(";");
+                if (!IsPunc(";")) f.Test = ParseExpression();
+                Expect(";");
+                if (!IsPunc(")")) f.Update = ParseExpressionList();
+                Expect(")");
+                f.Body = ParseLoopBody();
+                result = f;
+            }
+            result.Start = kw.Start; result.Line = kw.Line;
+            result.End = PrevToken().End; result.EndLine = PrevToken().Line;
+            return result;
+        }
+
+        private Node ParseLoopBody()
+        {
+            if (AtEof) throw new ParseError("The loop has no body", Cur.Start, Cur.Line);
+            _loops++;
+            Node body = ParseStatement();
+            _loops--;
+            return body;
+        }
+
+        private List<Node> ParseExpressionList()
+        {
+            List<Node> list = new List<Node>();
+            list.Add(ParseExpression());
+            while (IsPunc(",")) { Next(); list.Add(ParseExpression()); }
+            return list;
+        }
+
+        private JumpStatement ParseJump()
+        {
+            Token kw = Next(); // break, continue
+            if (_loops == 0) throw new ParseError("'" + kw.Text + "' outside a loop", kw.Start, kw.Line);
+            if (Cur.Kind == TokKind.Ident && Cur.Line == kw.Line)
+                throw new ParseError("Labels are not supported", Cur.Start, Cur.Line);
+            JumpStatement s = new JumpStatement();
+            s.Start = kw.Start; s.Line = kw.Line; s.End = kw.End; s.EndLine = kw.Line;
+            EndStatement(s);
             return s;
         }
 
         private VarStatement ParseVar()
+        {
+            VarStatement s = ParseVarNames();
+            EndStatement(s);
+            return s;
+        }
+
+        // "var a = 1, b" without the closing ";".
+        private VarStatement ParseVarNames()
         {
             Token kw = Next(); // var
             VarStatement s = new VarStatement();
@@ -202,7 +304,6 @@ namespace WpadManager.Core.Parser
                 break;
             }
             s.End = PrevToken().End; s.EndLine = PrevToken().Line;
-            if (IsPunc(";")) { Token sc = Next(); s.End = sc.End; s.EndLine = sc.Line; }
             return s;
         }
 
@@ -212,7 +313,7 @@ namespace WpadManager.Core.Parser
             s.Start = Cur.Start; s.Line = Cur.Line;
             s.Expr = ParseExpression();
             s.End = PrevToken().End; s.EndLine = PrevToken().Line;
-            if (IsPunc(";")) { Token sc = Next(); s.End = sc.End; s.EndLine = sc.Line; }
+            EndStatement(s);
             return s;
         }
 
@@ -226,12 +327,20 @@ namespace WpadManager.Core.Parser
             Node left = ParseConditional();
             if (IsPunc("=") || IsPunc("+=") || IsPunc("-=") || IsPunc("*=") || IsPunc("/="))
             {
+                // Also keeps out "[a, b] = ...", which assigns to variables we would not see.
+                RequireAssignable(left);
                 string op = Next().Text;
                 Node right = ParseAssignment();
                 left = MakeBinary(op, left, right);
             }
             Leave();
             return left;
+        }
+
+        private void RequireAssignable(Node target)
+        {
+            if (!(target is Identifier) && !(target is MemberExpr))
+                throw new ParseError("Cannot assign to this expression", Cur.Start, Cur.Line);
         }
 
         private Node ParseConditional()
@@ -325,6 +434,11 @@ namespace WpadManager.Core.Parser
 
         private Node ParseUnary()
         {
+            if (IsPunc("++") || IsPunc("--"))
+            {
+                Token op = Next();
+                return MakeUpdate(op, ParsePostfix(), op, PrevToken());
+            }
             if (IsPunc("!") || IsPunc("-") || IsPunc("+"))
             {
                 Token op = Next();
@@ -336,14 +450,35 @@ namespace WpadManager.Core.Parser
                 u.Start = op.Start; u.Line = op.Line; u.End = arg.End; u.EndLine = arg.EndLine;
                 return u;
             }
-            return ParsePostfix();
+            Node value = ParsePostfix();
+            // On the next line "++" belongs to what follows it.
+            if ((IsPunc("++") || IsPunc("--")) && Cur.Line == PrevToken().Line)
+            {
+                Token first = new Token();
+                first.Start = value.Start; first.Line = value.Line;
+                Token op = Next();
+                return MakeUpdate(op, value, first, op);
+            }
+            return value;
+        }
+
+        private Node MakeUpdate(Token op, Node arg, Token first, Token last)
+        {
+            RequireAssignable(arg);
+            UpdateExpr u = new UpdateExpr();
+            u.Op = op.Text; u.Arg = arg;
+            u.Start = first.Start; u.Line = first.Line; u.End = last.End; u.EndLine = last.Line;
+            return u;
         }
 
         private Node ParsePostfix()
         {
             Node node = ParsePrimary();
-            while (true)
+            for (int links = 0; ; links++)
             {
+                // a.b().c()... is as deep a tree as the chain is long.
+                if (links > MaxDepth)
+                    throw new ParseError("The chain of calls is too long (more than " + MaxDepth + ")", Cur.Start, Cur.Line);
                 if (IsPunc("."))
                 {
                     Next();
@@ -398,6 +533,29 @@ namespace WpadManager.Core.Parser
                 Expect(")");
                 return e;
             }
+            if (IsPunc("["))
+            {
+                Next();
+                ArrayLit a = new ArrayLit();
+                a.Start = t.Start; a.Line = t.Line;
+                while (!IsPunc("]"))
+                {
+                    a.Items.Add(ParseAssignment());
+                    if (!IsPunc(",")) break;
+                    Next();
+                }
+                Token close = Expect("]");
+                a.End = close.End; a.EndLine = close.Line;
+                return a;
+            }
+            if (t.Kind == TokKind.Regex)
+            {
+                Next();
+                RegexLit r = new RegexLit();
+                r.Pattern = t.StringValue; r.Flags = t.Text.Substring(t.StringValue.Length + 2);
+                r.Start = t.Start; r.End = t.End; r.Line = t.Line; r.EndLine = t.Line;
+                return r;
+            }
             if (t.Kind == TokKind.Str)
             {
                 Next();
@@ -416,6 +574,7 @@ namespace WpadManager.Core.Parser
             {
                 Next();
                 Identifier id = new Identifier();
+                if (UnsupportedKeywords.Contains(t.Text)) _sawUnsupported = true;
                 id.Name = t.Text; id.Start = t.Start; id.End = t.End; id.Line = t.Line; id.EndLine = t.Line;
                 return id;
             }

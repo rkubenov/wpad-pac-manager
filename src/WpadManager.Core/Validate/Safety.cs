@@ -18,6 +18,7 @@ namespace WpadManager.Core.Validate
     //     server. Values are followed through variables and helpers (see DataFlow)
     //   - names that are not defined: reading one throws, and the PAC fails for everyone
     //   - calls to functions that are neither PAC helpers nor declared in this file
+    //   - loops that may never end, and regular expressions a browser may not accept
     // The analysis is only as good as the parser's agreement with real JavaScript; the
     // lexer therefore follows JS for line terminators and string escapes, and anything
     // it does not understand is a syntax error (fail closed).
@@ -29,15 +30,6 @@ namespace WpadManager.Core.Validate
             "importScripts", "WScript", "GetObject", "execScript", "Worker",
             "document", "window", "globalThis", "global", "process", "self",
             "navigator", "location", "localStorage", "WScriptShell", "this");
-
-        // Reserved words the subset parser has no grammar for. It would misread them as
-        // plain identifiers (e.g. `while (x) {}` as a call to "while"), so seeing one
-        // means our AST no longer matches what the browser executes.
-        private static readonly HashSet<string> UnsupportedKeywords = Set(
-            "new", "delete", "typeof", "void", "in", "instanceof", "while", "for", "do",
-            "switch", "case", "default", "break", "continue", "try", "catch", "finally",
-            "throw", "with", "class", "const", "let", "yield", "await", "export",
-            "debugger", "super", "extends", "function", "else", "arguments");
 
         // Properties that reach the Function constructor or rewrite the prototype chain.
         private static readonly HashSet<string> DangerousProps = Set(
@@ -159,22 +151,78 @@ namespace WpadManager.Core.Validate
             if (ret != null && inEntry && ret.Argument == null)
                 Add(report, Severity.Warning, "RETURN_EMPTY",
                     "'return' gives no proxy. A value on the next line does not count: write it on the same line.", n.Line);
-            else if (ret != null && inEntry && flow.Of(ret.Argument, scope) != DataFlow.Origin.Constant)
+            else if (ret != null && inEntry && DataFlow.IsFromRequest(flow.Of(ret.Argument, scope)))
                 Add(report, Severity.Error, "SEC_PROXY_COMPUTED",
                     "The returned proxy is computed from the request; this can leak visited hosts to an outside server.",
                     n.Line);
 
             MemberExpr mem = n as MemberExpr;
-            if (mem != null) InspectMember(mem, report);
+            if (mem != null) InspectMember(mem, flow, scope, report);
 
             BinaryExpr bin = n as BinaryExpr;
             if (bin != null) InspectBinary(bin, parent, report);
+
+            UpdateExpr up = n as UpdateExpr;
+            if (up != null) InspectAssigned(up.Arg, up.Line, report);
+
+            ForInStatement fi = n as ForInStatement;
+            if (fi != null) InspectAssigned(fi.Target, fi.Line, report);
+
+            ForStatement loop = n as ForStatement;
+            if (loop != null && !flow.Ends(loop, scope))
+                Add(report, Severity.Warning, "SEC_LOOP",
+                    "Cannot tell that this loop ends; a loop that does not would hang the browser. Count a variable up or down to a fixed limit.",
+                    loop.Line);
+
+            RegexLit re = n as RegexLit;
+            string problem = re != null ? RegexProblem(re.Pattern) : null;
+            if (problem != null)
+                Add(report, Severity.Warning, "SEC_REGEX",
+                    "Regular expression " + problem + "; a browser that rejects it would fail on the whole file.", re.Line);
+        }
+
+        // A property or name that gets a new value: by "=", "++" or "for (x in ...)".
+        private static void InspectAssigned(Node target, int line, Report report)
+        {
+            if (target is MemberExpr)
+                Add(report, Severity.Warning, "SEC_MEMBER_ASSIGN",
+                    "Assigning to a property is outside the PAC subset; it could replace a function.", line);
+            Identifier id = target as Identifier;
+            if (id != null && (IsBuiltin(id.Name) || DangerousGlobals.Contains(id.Name)))
+                Add(report, Severity.Critical, "SEC_BUILTIN_OVERRIDE",
+                    "Assignment to '" + id.Name + "' replaces a PAC built-in or global.", line);
+        }
+
+        // Why a pattern may not work in a browser, or null. It is only read here, never run.
+        private static string RegexProblem(string pattern)
+        {
+            int depth = 0;
+            bool inClass = false;
+            for (int i = 0; i < pattern.Length; i++)
+            {
+                char c = pattern[i];
+                if (c == '\\') i++;
+                else if (inClass) inClass = c != ']';
+                else if (c == '[') inClass = true;
+                else if (c == ')') depth--;
+                else if (c == '(')
+                {
+                    if (++depth > 100) return "is nested too deeply";
+                    // .NET knows more kinds of groups than the older JavaScript engines do.
+                    if (i + 1 < pattern.Length && pattern[i + 1] == '?' &&
+                        (i + 2 >= pattern.Length || ":=!".IndexOf(pattern[i + 2]) < 0))
+                        return "uses a '(?' group that not every browser knows";
+                }
+            }
+            try { new System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.ECMAScript); }
+            catch (ArgumentException) { return "/" + pattern + "/ is not valid"; }
+            return null;
         }
 
         private static void InspectIdentifier(Identifier id, Node parent, HashSet<string> declared, DataFlow flow,
             DataFlow.Scope scope, Report report)
         {
-            if (UnsupportedKeywords.Contains(id.Name))
+            if (JsParser.UnsupportedKeywords.Contains(id.Name))
             {
                 Add(report, Severity.Error, "SEC_UNSUPPORTED",
                     "'" + id.Name + "' is not supported by the PAC subset parser; the file cannot be security-vetted.",
@@ -215,7 +263,7 @@ namespace WpadManager.Core.Validate
                     Add(report, Severity.Critical, "SEC_DANGEROUS_CALL",
                         "Call to '" + id.Name + "' is forbidden in a PAC file.", call.Line);
                 }
-                else if (UnsupportedKeywords.Contains(id.Name))
+                else if (JsParser.UnsupportedKeywords.Contains(id.Name))
                 {
                     // already reported as SEC_UNSUPPORTED by the identifier check
                 }
@@ -227,7 +275,8 @@ namespace WpadManager.Core.Validate
                 }
 
                 if (DnsLookups.Contains(id.Name) && call.Args.Count > 0 &&
-                    (flow.Of(call.Args[0], scope) & DataFlow.Origin.Computed) != 0)
+                    (flow.Of(call.Args[0], scope) &
+                        (DataFlow.Origin.Computed | DataFlow.Origin.Grown | DataFlow.Origin.Picked)) != 0)
                 {
                     Add(report, Severity.Error, "SEC_DNS_COMPUTED",
                         "'" + id.Name + "' looks up a computed name; this can leak visited hosts to an outside DNS server.",
@@ -257,7 +306,7 @@ namespace WpadManager.Core.Validate
                 "Call of a computed function value is outside the PAC subset.", call.Line);
         }
 
-        private static void InspectMember(MemberExpr mem, Report report)
+        private static void InspectMember(MemberExpr mem, DataFlow flow, DataFlow.Scope scope, Report report)
         {
             string root = RootName(mem);
             if (root != null && DangerousGlobals.Contains(root))
@@ -269,7 +318,7 @@ namespace WpadManager.Core.Validate
             {
                 StringLit lit = mem.Index as StringLit;
                 if (lit != null) prop = lit.Value;
-                else if (!(mem.Index is NumberLit))
+                else if ((flow.Of(mem.Index, scope) & DataFlow.Origin.Text) != 0)   // a number is a position in a list
                 {
                     Add(report, Severity.Warning, "SEC_COMPUTED_MEMBER",
                         "Computed property access [...] cannot be vetted.", mem.Line);
@@ -284,13 +333,7 @@ namespace WpadManager.Core.Validate
         private static void InspectBinary(BinaryExpr bin, Node parent, Report report)
         {
             bool assign = bin.Op == "=" || bin.Op == "+=" || bin.Op == "-=" || bin.Op == "*=" || bin.Op == "/=";
-            if (assign && bin.Left is MemberExpr)
-                Add(report, Severity.Warning, "SEC_MEMBER_ASSIGN",
-                    "Assigning to a property is outside the PAC subset; it could replace a function.", bin.Line);
-            Identifier target = bin.Left as Identifier;
-            if (assign && target != null && (IsBuiltin(target.Name) || DangerousGlobals.Contains(target.Name)))
-                Add(report, Severity.Critical, "SEC_BUILTIN_OVERRIDE",
-                    "Assignment to '" + target.Name + "' replaces a PAC built-in or global.", bin.Line);
+            if (assign) InspectAssigned(bin.Left, bin.Line, report);
 
             // Building a new name from host/url is how a PAC exfiltrates browsing data
             // (to DNS or anywhere else). Report once, at the outermost '+' of a chain.
@@ -368,6 +411,31 @@ namespace WpadManager.Core.Validate
                 return list;
             }
 
+            ForStatement loop = n as ForStatement;
+            if (loop != null)
+            {
+                list.AddRange(loop.Init);
+                if (loop.Test != null) list.Add(loop.Test);
+                list.AddRange(loop.Update);
+                if (loop.Body != null) list.Add(loop.Body);
+                return list;
+            }
+
+            ForInStatement fi = n as ForInStatement;
+            if (fi != null)
+            {
+                list.Add(fi.Target);
+                list.Add(fi.Obj);
+                if (fi.Body != null) list.Add(fi.Body);
+                return list;
+            }
+
+            ArrayLit arr = n as ArrayLit;
+            if (arr != null) { list.AddRange(arr.Items); return list; }
+
+            UpdateExpr up = n as UpdateExpr;
+            if (up != null) { list.Add(up.Arg); return list; }
+
             ExpressionStatement es = n as ExpressionStatement;
             if (es != null) { if (es.Expr != null) list.Add(es.Expr); return list; }
 
@@ -405,7 +473,7 @@ namespace WpadManager.Core.Validate
                 return list;
             }
 
-            return list; // Identifier / StringLit / NumberLit have no child nodes
+            return list; // Identifier, literals, break and continue have no child nodes
         }
 
         private static void Add(Report report, Severity sev, string code, string msg, int line)

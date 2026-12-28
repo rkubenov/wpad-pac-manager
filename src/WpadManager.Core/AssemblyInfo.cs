@@ -14,6 +14,6 @@ namespace WpadManager.Core
     // and in the file's properties in Explorer.
     public static class AppVersion
     {
-        public const string Number = "1.0.0";
+        public const string Number = "1.1.0";
     }
 }
