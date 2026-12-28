@@ -261,6 +261,8 @@ namespace WpadManager.App
 
             settings.DropDownItems.Add(theme);
             settings.DropDownItems.Add(history);
+            settings.DropDownItems.Add(new ToolStripMenuItem("Allowed domains and proxies…", null,
+                delegate { EditAllowed(); }));
             ts.Items.Add(settings);
 
             Controls.Add(ts);
@@ -423,6 +425,33 @@ namespace WpadManager.App
             _status.TextAlign = ContentAlignment.MiddleLeft;
             ss.Items.Add(_status);
             Controls.Add(ss);
+        }
+
+        // ---- allowed domains and proxies ----
+
+        private void EditAllowed()
+        {
+            string path = AllowedLists.DefaultPath();
+            AllowedLists lists = AllowedLists.Load(path);
+            if (lists.Problem != null)
+            {
+                // Not opened as empty: saving would then drop the entries that are in it.
+                MessageBox.Show(this, lists.Problem + "\n\nCorrect the file, or delete it to start again.",
+                    "Allowed domains and proxies", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            using (AllowedForm f = new AllowedForm(lists, Doc != null ? PacGenerator.Generate(Current) : null))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                try { f.Lists.Save(path); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Could not save the lists:\n" + ex.Message,
+                        "Allowed domains and proxies", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+            }
+            if (Doc != null) RunChecks(null, EventArgs.Empty);
         }
 
         // ---- history folder ----
@@ -920,7 +949,7 @@ namespace WpadManager.App
 
             // An exported file is as deployable as a saved one, so it passes the same gate.
             string pac;
-            Report rep = Gate.Check(Current, out pac);
+            Report rep = Gate.Check(Current, Allowed(), out pac);
             if (HasBlockingIssues(rep))
             {
                 MessageBox.Show(
@@ -955,7 +984,7 @@ namespace WpadManager.App
             // Refuse to write a file that still has problems — fix them first. The text that
             // passed the gate is exactly what gets written below.
             string pac;
-            Report rep = Gate.Check(Current, out pac);
+            Report rep = Gate.Check(Current, Allowed(), out pac);
             if (HasBlockingIssues(rep))
             {
                 MessageBox.Show(
@@ -1184,12 +1213,18 @@ namespace WpadManager.App
 
         // ---- validation panel ----
 
+        // Read each time, so that a change by another admin counts at once.
+        private static AllowedLists Allowed()
+        {
+            return AllowedLists.Load(AllowedLists.DefaultPath());
+        }
+
         // The combined diagnostics for the current rule set (safety + structure + shadowing),
         // from the same write gate that save / export / restore go through.
         private Report BuildReport()
         {
             string pac;
-            return Gate.Check(Current, out pac);
+            return Gate.Check(Current, Allowed(), out pac);
         }
 
         // A file is "clean enough" to save / simulate only if it has no Warning, Error or
@@ -1208,15 +1243,20 @@ namespace WpadManager.App
 
         private static string BlockingSummary(Report rep)
         {
+            // A message box cannot scroll: hundreds of lines would push its buttons off the screen.
+            const int most = 15;
+            int count = 0;
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
             for (int i = 0; i < rep.Findings.Count; i++)
             {
                 Finding f = rep.Findings[i];
                 if (f.Severity == Severity.Info) continue;
+                if (++count > most) continue;
                 string loc = Loc(f);
                 sb.AppendLine(" - [" + f.Severity.ToString().ToUpperInvariant() + "] " +
                     (loc.Length > 0 ? loc + " — " : "") + f.Message);
             }
+            if (count > most) sb.AppendLine(" ... and " + (count - most) + " more: press Check to see all.");
             return sb.ToString();
         }
 
@@ -1359,7 +1399,9 @@ namespace WpadManager.App
             if (!RequireDoc()) return;
 
             // A file with problems must not be simulated — the result would be misleading.
-            Report rep = BuildReport();
+            // What is not on the allowed lists can still be simulated correctly.
+            string pac;
+            Report rep = Gate.Check(Current, out pac);
             if (HasBlockingIssues(rep))
             {
                 MessageBox.Show(
@@ -1399,7 +1441,7 @@ namespace WpadManager.App
                     // The history lives in an editable JSON sidecar, so a restored version gets
                     // the same gate as a normal save before it may overwrite the live file.
                     string pac;
-                    Report rep = Gate.Check(Current, out pac);
+                    Report rep = Gate.Check(Current, Allowed(), out pac);
                     if (HasBlockingIssues(rep))
                     {
                         MessageBox.Show(

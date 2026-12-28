@@ -43,7 +43,9 @@ namespace WpadManager.App
 
         private static int Validate(string[] args)
         {
-            if (args.Length < 2) { Console.WriteLine("usage: --validate <file.pac>"); return 1; }
+            AllowedLists allowed;
+            if (!TakeAllowed(ref args, out allowed)) return 1;
+            if (args.Length < 2) { Console.WriteLine("usage: --validate <file.pac> [--allowed <lists.json>]"); return 1; }
             string path = args[1];
             if (!File.Exists(path)) { Console.WriteLine("File not found: " + path); return 1; }
 
@@ -58,6 +60,7 @@ namespace WpadManager.App
 
             Report combined = new Report();
             Merge(combined, Safety.Analyze(src));
+            Merge(combined, AllowedCheck.Analyze(src, allowed));
             Merge(combined, Validator.Validate(res.RuleSet));
             Merge(combined, Shadowing.Analyze(res.RuleSet));
 
@@ -108,9 +111,11 @@ namespace WpadManager.App
 
         private static int Export(string[] args)
         {
+            AllowedLists allowed;
+            if (!TakeAllowed(ref args, out allowed)) return 1;
             if (args.Length < 3)
             {
-                Console.WriteLine("usage: --export <store.json> <out.pac>");
+                Console.WriteLine("usage: --export <store.json> <out.pac> [--allowed <lists.json>]");
                 return 1;
             }
             string storePath = args[1], outPath = args[2];
@@ -120,7 +125,7 @@ namespace WpadManager.App
             // gate as the GUI before it is written.
             Store store = RuleStore.Load(storePath);
             string pac;
-            Report rep = Gate.Check(store.Current, out pac);
+            Report rep = Gate.Check(store.Current, allowed, out pac);
             if (Gate.IsBlocking(rep))   // warnings too, as in the GUI
             {
                 Console.WriteLine("Refusing to export " + storePath + ": the rule set has problems. Nothing was written.");
@@ -134,6 +139,27 @@ namespace WpadManager.App
         }
 
         // ---- helpers ----
+
+        // The allowed domains and proxies: from "--allowed <file>", or else the lists the window
+        // uses, next to the exe. A named file must exist.
+        private static bool TakeAllowed(ref string[] args, out AllowedLists allowed)
+        {
+            string path = AllowedLists.DefaultPath();
+            allowed = null;
+            List<string> rest = new List<string>(args);
+            int at = rest.IndexOf("--allowed");
+            if (at >= 0)
+            {
+                if (at + 1 >= rest.Count) { Console.WriteLine("--allowed needs a file"); return false; }
+                path = rest[at + 1];
+                if (!File.Exists(path)) { Console.WriteLine("File not found: " + path); return false; }
+                rest.RemoveRange(at, 2);
+                args = rest.ToArray();
+            }
+            allowed = AllowedLists.Load(path);
+            if (!allowed.IsEmpty) Console.WriteLine("Allowed domains and proxies: " + path);
+            return true;
+        }
 
         private static void Merge(Report into, Report from)
         {
@@ -166,6 +192,7 @@ namespace WpadManager.App
             Console.WriteLine("  --simulate <file.pac> <url> <host>     which rule fires and final proxy");
             Console.WriteLine("  --export   <store.json> <out.pac>      generate a .pac from a saved store");
             Console.WriteLine("  --version                              print the version");
+            Console.WriteLine("  --validate and --export also take --allowed <lists.json> (default: wpad-allowed.json next to the exe)");
         }
     }
 }

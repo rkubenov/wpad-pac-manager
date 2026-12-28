@@ -65,6 +65,8 @@ namespace WpadManager.Tests
             SimulatedCodeChecks();
             Console.WriteLine("== Write gate ==");
             GateChecks();
+            Console.WriteLine("== Allowed domains and proxies ==");
+            AllowedChecks();
             Console.WriteLine("== Parser limits ==");
             ParserLimitChecks();
             Console.WriteLine("== Files: encoding / atomic write / history recovery ==");
@@ -964,6 +966,128 @@ namespace WpadManager.Tests
             Report info = new Report();
             info.Add(Finding.Make(Severity.Info, "EXCEPTION", "x", null, 0));
             Check(!Gate.IsBlocking(info), "gate: info-only report does not block");
+        }
+
+        static AllowedLists Lists(string domains, string proxies)
+        {
+            AllowedLists l = new AllowedLists();
+            foreach (string d in domains.Split(' ')) Check(l.AddDomain(d) == null, "allowed: domain entry '" + d + "'");
+            foreach (string p in proxies.Split(' ')) Check(l.AddProxy(p) == null, "allowed: proxy entry '" + p + "'");
+            return l;
+        }
+
+        // The codes found, in order, e.g. "PROXY_NOT_ALLOWED"; "" when all is allowed.
+        static string AllowedCodes(string pac, AllowedLists lists)
+        {
+            Report r = AllowedCheck.Analyze(pac, lists);
+            List<string> codes = new List<string>();
+            foreach (Finding f in r.Findings) if (!codes.Contains(f.Code)) codes.Add(f.Code);
+            return string.Join(" ", codes.ToArray());
+        }
+
+        static void AllowedChecks()
+        {
+            const string BadP = "PROXY_NOT_ALLOWED", OpenP = "PROXY_UNCHECKED", BadD = "DOMAIN_NOT_ALLOWED", OpenD = "DOMAIN_UNCHECKED";
+            AllowedLists proxies = Lists("", "good.example.com:3128 any.example.com [::1]:8080");
+            string[] byProxy = {
+                "", "return \"PROXY good.example.com:3128; SOCKS5 GOOD.example.com.:3128; HTTPS any.example.com:1; PROXY [::1]:8080; DIRECT\";",
+                BadP, "return \"PROXY good.example.com:3129\";",
+                BadP, "return \"PROXY good.example.com:3128; PROXY evil.example.org:3128\";",
+                BadP, "return \"PROXY good.example.com\";",
+                BadP, "return \"PROXY good.example.com:3128, evil.example.org:3128\";",
+                BadP, "if (isPlainHostName(host)) return \"PROXY evil:1\"; return \"DIRECT\";",
+                "", "var p = \"PROXY good.example.com:3128\"; return p;",
+                BadP, "var p = \"DIRECT\"; if (isPlainHostName(host)) p = \"PROXY evil:1\"; return p;",
+                "", "var h = \"good.example.com\"; return \"PROXY \" + h + \":\" + 3128;",
+                BadP, "return \"PRO\" + \"XY ev\" + \"il:1\";",
+                BadP, "return isPlainHostName(host) ? \"DIRECT\" : \"PROXY evil:1\";",
+                BadP, "var q; return q || \"PROXY evil:1\";",
+                BadP, "var m = [[\".a.com\", \"PROXY good.example.com:3128\"], [\".b.com\", \"PROXY evil:1\"]]; for (var i = 0; i < 2; i++) if (dnsDomainIs(host, m[i][0])) return m[i][1]; return \"DIRECT\";",
+                "", "var m = [[\".a.com\", \"PROXY good.example.com:3128\"]]; for (var i in m) { var row = m[i]; if (dnsDomainIs(host, row[0])) return row[1]; } return \"DIRECT\";",
+                "", "return pick(\"PROXY good.example.com:3128\");",
+                BadP, "return pick(\"PROXY evil:1\");",
+                OpenP, "return \"PROXY good.example.com:3128\".replace(\"good\", \"evil\");",
+                OpenP, "return [\"PROXY evil\", \"1\"].join(\":\");",
+                OpenP, "var p = \"PROXY evil:1\"; p += \"; DIRECT\"; return p;".Replace("PROXY evil:1", "PROXY any.example.com:1"),
+                OpenP, "return \"PROXY evil:1;\" + null;",
+                OpenP, "var a = [\"DIRECT\"]; a[0] = \"PROXY evil:1\"; return a[0];",
+                OpenP, "var a = [\"DIRECT\"], b = a; b[0] = \"PROXY evil:1\"; return a[0];",
+                OpenP, "var a = [\"DIRECT\"]; a.unshift(\"PROXY evil:1\"); return a[0];",
+                OpenP, "var f = keep; f(\"PROXY evil:1\"); return kept;",
+                BadP, "return \"PROXY any.example.com\" + (isPlainHostName(host) && \".org\");",
+                OpenP, "return other(host);" };
+            for (int i = 0; i < byProxy.Length; i += 2)
+                Eq(byProxy[i], AllowedCodes("var kept = \"DIRECT\"; function keep(x) { kept = x; }\n" +
+                    "function pick(x) { return x; }\n" + Fn(byProxy[i + 1]), proxies), "allowed: " + byProxy[i + 1]);
+
+            AllowedLists domains = Lists("example.com .corp.example.org *.example.net intranet *ads*", "");
+            string[] byDomain = {
+                "", "dnsDomainIs(host, \".example.com\")", "", "dnsDomainIs(host, \"example.com\")",
+                "", "dnsDomainIs(host, \".a.b.example.com\")", "", "shExpMatch(host, \"*.example.net\")",
+                "", "shExpMatch(url, \"http://*.example.com/x/*\")", "", "shExpMatch(url, \"*://www.example.com:8080/*\")",
+                "", "localHostOrDomainIs(host, \"intranet\")", "", "shExpMatch(host, \"*ads*\")",
+                "", "shExpMatch(host, \"10.1.*\")", "", "isInNet(host, \"10.0.0.0\", \"255.0.0.0\")",
+                "", "url.indexOf(\"setup.exe\") > 0", "", "url.substring(0, 6) == \"https:\"",
+                "", "host == \"WWW.example.com\"",
+                BadD, "dnsDomainIs(host, \".example.org\")", BadD, "dnsDomainIs(host, \".com\")",
+                BadD, "dnsDomainIs(host, \"notexample.com\")", BadD, "shExpMatch(host, \"*\")", BadD, "shExpMatch(host, \"*example.com\")",
+                BadD, "shExpMatch(host, \"?example.com\")", BadD, "shExpMatch(url, \"*://*example.com/*\")",
+                BadD, "shExpMatch(url, \"http://example.com:x@evil.org/*\")", BadD, "shExpMatch(url, \"*/?u=http://example.com/\")",
+                BadD, "shExpMatch(host, \"example.com*\")",
+                BadD, "shExpMatch(host, \"www.example.*\")", BadD, "shExpMatch(host, \"*track*\")",
+                BadD, "shExpMatch(url, \"http://example.com@evil.org/*\")", BadD, "shExpMatch(url, \"http://evil.org/example.com\")",
+                BadD, "host == \"www.evil.org\"", BadD, "host.indexOf(\"evil.org\") >= 0",
+                BadD, "[\"www.evil.org\"].indexOf(host) >= 0", BadD, "url.indexOf(\"http://www.evil.org/\") == 0",
+                BadD, "zone(host, \".evil.org\")", "", "zone(host, \".example.com\")",
+                OpenD, "dnsDomainIs(host, host.substring(2))", "DOMAIN_REGEX", "/evil/.test(host)" };
+            for (int i = 0; i < byDomain.Length; i += 2)
+                Eq(byDomain[i], AllowedCodes("function zone(h, z) { return dnsDomainIs(h, z); }\n" +
+                    Fn("if (" + byDomain[i + 1] + ") return \"PROXY p:1\"; return \"DIRECT\";"), domains),
+                    "allowed: " + byDomain[i + 1]);
+
+            Eq(OpenP, AllowedCodes("function swap(x) { arguments[0] = \"PROXY evil:1\"; return x; }\n" +
+                Fn("return swap(\"DIRECT\");"), proxies), "allowed: a parameter changed through arguments");
+            Eq(OpenP, AllowedCodes("var FindProxyForURL = other;", proxies), "allowed: no function to follow");
+
+            // The gate: blocks, names the rule, and leaves files alone when there are no lists.
+            string pac = Fn("if (isPlainHostName(host)) return \"DIRECT\"; if (dnsDomainIs(host, \".evil.org\")) return \"PROXY evil:1\";"), text;
+            AllowedLists both = Lists("example.com", "good:1");
+            Report rep = Gate.Check(Imported(pac), both, out text);
+            Check(Gate.IsBlocking(rep) && First(rep, BadP).Order == 1 && First(rep, BadD).Order == 1, "allowed: the gate blocks and names the rule");
+            Check(!Gate.IsBlocking(Gate.Check(Imported(pac), new AllowedLists(), out text)), "allowed: empty lists check nothing");
+            RuleSet off = Imported(pac);
+            off.Rules[1].Enabled = false;
+            Check(!Gate.IsBlocking(Gate.Check(off, both, out text)), "allowed: a disabled rule is not compared");
+            both.AddFrom(AllowedCheck.Scan(pac));
+            Eq("example.com evil.org good:1 evil:1", string.Join(" ", both.Domains.ToArray()) + " " + string.Join(" ", both.Proxies.ToArray()),
+                "allowed: entries taken from a file");
+            Check(!Gate.IsBlocking(Gate.Check(Imported(pac), both, out text)), "allowed: ... and it then passes");
+
+            foreach (string bad in new string[] { "a b", "http://example.com/", "10.1.2.3", "a..b", "exa$mple.com" })
+                Check(new AllowedLists().AddDomain(bad) != null, "allowed: refused domain entry " + bad);
+            foreach (string bad in new string[] { "p:x", "p:70000", "http://p:1", "PROXY a:1; PROXY b:1", "FTP a:1", ":80" })
+                Check(new AllowedLists().AddProxy(bad) != null, "allowed: refused proxy entry " + bad);
+            AllowedLists typed = new AllowedLists();
+            typed.AddProxy("PROXY P.example.com:3128");
+            Eq("p.example.com:3128", typed.Proxies[0], "allowed: an entry copied from a rule");
+
+            string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wpad-allowed-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                Check(AllowedLists.Load(tmp).IsEmpty, "allowed: no file, nothing to check");
+                both.Save(tmp);
+                AllowedLists back = AllowedLists.Load(tmp);
+                Check(back.Problem == null && back.Domains.Count == 2 && back.Proxies.Count == 2, "allowed: the file keeps the lists");
+                foreach (string broken in new string[] { "", "{", "[]", "{\"Proxys\": []}", "{\"Proxies\": \"a:1\"}", "{\"Proxies\": [1]}", "{\"Proxies\": [\"a b\"]}" })
+                {
+                    System.IO.File.WriteAllText(tmp, broken);
+                    Check(Gate.IsBlocking(Gate.Check(Imported(pac), AllowedLists.Load(tmp), out text)), "allowed: a broken file blocks: " + broken);
+                }
+            }
+            finally
+            {
+                try { System.IO.File.Delete(tmp); } catch { }
+            }
         }
 
         // Hostile or merely huge input must fail cleanly, never with a StackOverflowException
