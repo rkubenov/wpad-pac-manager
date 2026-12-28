@@ -43,6 +43,8 @@ namespace WpadManager.App
         private Label _searchCount;
         private ToolStripStatusLabel _status;
         private ToolStripComboBox _files;
+        private SaveButton _save;
+        private int _findingsHeight;   // at 100% scale
 
         private const string AppTitle = "WPAD / PAC File Manager " + AppVersion.Number;
 
@@ -56,6 +58,7 @@ namespace WpadManager.App
             // The theme must be known before building the controls.
             WorkspaceState saved = RuleStore.LoadWorkspace(_workspacePath);
             Theme.Set(saved.Theme);
+            _findingsHeight = Math.Max(60, Math.Min(saved.FindingsHeight > 0 ? saved.FindingsHeight : 170, 1000));
             _historyDir = string.IsNullOrEmpty(saved.HistoryDir) ? RuleStore.DefaultHistoryDir() : saved.HistoryDir;
 
             Text = AppTitle;
@@ -209,42 +212,47 @@ namespace WpadManager.App
         {
             ToolStrip ts = new ToolStrip();
             ts.GripStyle = ToolStripGripStyle.Hidden;
-            // Short labels (details in the tooltips) so that everything fits a 1280-pixel window.
-            AddButton(ts, "Import…", ImportPac).ToolTipText =
-                "Open a .pac/.dat file";
-            AddButton(ts, "New…", NewFile).ToolTipText = "Create a new file";
-            AddButton(ts, "Export…", ExportPac).ToolTipText =
-                "Save a copy to another file";
-            ts.Items.Add(new ToolStripSeparator());
+            ts.ImageScalingSize = new Size(Icons.Size, Icons.Size);
 
-            ts.Items.Add(new ToolStripLabel("File:"));
+            ToolStripDropDownButton file = new ToolStripDropDownButton("File");
+            file.Image = Icons.Get(Icons.File);
+            file.Overflow = ToolStripItemOverflow.Never;
+            file.DropDownItems.Add(FileItem("Import…", Icons.Open, "Ctrl+O", "Open a .pac/.dat file", ImportPac));
+            file.DropDownItems.Add(FileItem("New…", Icons.File, "Ctrl+N", "Create a new file", NewFile));
+            file.DropDownItems.Add(FileItem("Export…", Icons.Export, null, "Save a copy to another file", ExportPac));
+            file.DropDownItems.Add(new ToolStripSeparator());
+            file.DropDownItems.Add(FileItem("Close", Icons.Close, null,
+                "Remove the file from the list (it stays on disk)", CloseFile));
+            ts.Items.Add(file);
+
             _files = new ToolStripComboBox();
             _files.DropDownStyle = ComboBoxStyle.DropDownList;
             _files.ComboBox.MinimumSize = new Size(Dpi.Px(200), 0);   // the toolbar ignores Width
+            _files.ToolTipText = "The file you are working on";
+            _files.ComboBox.AccessibleName = "Open file";
             _files.SelectedIndexChanged += FileSelected;
             ts.Items.Add(_files);
-            AddButton(ts, "Close", CloseFile).ToolTipText =
-                "Remove the file from the list (it stays on disk)";
+            _save = new SaveButton();
+            _save.Click += SaveToFile;
+            _save.Overflow = ToolStripItemOverflow.Never;   // however narrow the window is
+            _save.ToolTipText = "Write the rules to the file (Ctrl+S)";
+            _save.Margin = new Padding(Dpi.Px(6), 1, Dpi.Px(6), 2);
+            ts.Items.Add(_save);
+            AddButton(ts, "History", Icons.History, "Earlier versions of this file", OpenHistory);
             ts.Items.Add(new ToolStripSeparator());
 
-            AddButton(ts, "Add", AddRule);
-            AddButton(ts, "Edit", EditRule).ToolTipText = "Edit the selected rule (Enter)";
-            AddButton(ts, "Delete", DeleteRule).ToolTipText = "Delete the selected rule (Delete)";
-            AddButton(ts, "On/off", ToggleEnabled).ToolTipText = "Switch the selected rule on or off (Space)";
+            AddButton(ts, "Add", Icons.Add, "Add a rule", AddRule);
+            AddButton(ts, "Edit", Icons.Edit, "Edit the selected rule (Enter)", EditRule);
+            AddButton(ts, "Delete", Icons.Delete, "Delete the selected rule (Delete)", DeleteRule);
+            AddButton(ts, "On/off", Icons.OnOff, "Switch the selected rule on or off (Space)", ToggleEnabled);
             ts.Items.Add(new ToolStripSeparator());
-            AddButton(ts, "Check", RunChecks).ToolTipText = "Check the file again (F5)";
-            AddButton(ts, "DNS", DnsResolveAll).ToolTipText =
-                "Check that the rules' domains exist in DNS";
-            AddButton(ts, "Simulator", OpenSimulate);
-            ts.Items.Add(new ToolStripSeparator());
-            // Never moved to the overflow menu, however narrow the window is.
-            ToolStripButton save = AddButton(ts, "Save to file", SaveToFile);
-            save.Overflow = ToolStripItemOverflow.Never;
-            save.ToolTipText = "Write the rules to the file (Ctrl+S)";
-            AddButton(ts, "History", OpenHistory).Overflow = ToolStripItemOverflow.Never;
+            AddButton(ts, "Check", Icons.Check, "Check the file again (F5)", RunChecks);
+            AddButton(ts, "DNS", Icons.Dns, "Check that the rules' domains exist in DNS", DnsResolveAll);
+            AddButton(ts, "Simulator", Icons.Simulator, "See which proxy a web address gets", OpenSimulate);
 
             // Rarely used choices share one drop-down so the busy toolbar keeps its room.
             ToolStripDropDownButton settings = new ToolStripDropDownButton("Settings");
+            settings.Image = Icons.Get(Icons.Settings);
             settings.Alignment = ToolStripItemAlignment.Right;
             settings.Overflow = ToolStripItemOverflow.Never;   // always reachable, even in a narrow window
 
@@ -282,12 +290,19 @@ namespace WpadManager.App
             return mi;
         }
 
-        private static ToolStripButton AddButton(ToolStrip ts, string text, EventHandler handler)
+        private static void AddButton(ToolStrip ts, string text, char icon, string tip, EventHandler handler)
         {
-            ToolStripButton b = new ToolStripButton(text);
-            b.Click += handler;
+            ToolStripButton b = new ToolStripButton(text, Icons.Get(icon), handler);
+            b.ToolTipText = tip;
             ts.Items.Add(b);
-            return b;
+        }
+
+        private static ToolStripMenuItem FileItem(string text, char icon, string keys, string tip, EventHandler handler)
+        {
+            ToolStripMenuItem mi = new ToolStripMenuItem(text, Icons.Get(icon), handler);
+            mi.ShortcutKeyDisplayString = keys;
+            mi.ToolTipText = tip;
+            return mi;
         }
 
         private void BuildGrid()
@@ -314,7 +329,14 @@ namespace WpadManager.App
             _grid.Columns.Add(Col("cond", "Condition", 320));
             _grid.Columns.Add(Col("action", "Action", 200));
             _grid.Columns.Add(Col("comment", "Comment", 200));
-            _grid.Columns["cond"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            Share("cond", 45, 160);
+            Share("action", 32, 120);
+            Share("comment", 23, 80);
+            if (!SystemInformation.HighContrast)
+            {
+                _grid.BackgroundColor = Theme.P.Input;   // no gray field below the last rule
+                _grid.GridColor = Theme.P.GridLine;
+            }
 
             Panel p = new Panel();
             p.Dock = DockStyle.Fill;
@@ -433,6 +455,8 @@ namespace WpadManager.App
             Action run = null;
             bool repeats = false;
             if (keyData == (Keys.Control | Keys.S)) run = delegate { SaveToFile(null, EventArgs.Empty); };
+            else if (keyData == (Keys.Control | Keys.O)) run = delegate { ImportPac(null, EventArgs.Empty); };
+            else if (keyData == (Keys.Control | Keys.N)) run = delegate { NewFile(null, EventArgs.Empty); };
             else if (keyData == Keys.F5) run = delegate { if (Doc != null) RunChecks(null, EventArgs.Empty); };
             else if (keyData == (Keys.Control | Keys.F)) run = delegate { _search.Focus(); _search.SelectAll(); };
             else if (_grid.Focused && Doc != null)
@@ -475,6 +499,15 @@ namespace WpadManager.App
             AfterMutation(to);
         }
 
+        // The column takes this part of the width left over by the narrow columns.
+        private void Share(string column, int percent, int least)
+        {
+            DataGridViewColumn c = _grid.Columns[column];
+            c.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            c.FillWeight = percent;
+            c.MinimumWidth = Dpi.Px(least);
+        }
+
         private DataGridViewTextBoxColumn Col(string name, string header, int width)
         {
             DataGridViewTextBoxColumn c = new DataGridViewTextBoxColumn();
@@ -487,7 +520,8 @@ namespace WpadManager.App
         {
             _findings = new ListBox();
             _findings.Dock = DockStyle.Bottom;
-            _findings.Height = Dpi.Px(170);
+            _findings.IntegralHeight = false;
+            _findings.Height = Math.Min(Dpi.Px(_findingsHeight), MostForFindings());
             _findings.HorizontalScrollbar = true;
             _findings.Font = new Font(FontFamily.GenericMonospace, 8.5f);
             // Owner-drawn so each line is colored by its severity (in both themes).
@@ -498,7 +532,33 @@ namespace WpadManager.App
             {
                 if (_findings.IndexFromPoint(e.Location) == _findings.SelectedIndex) GoToFinding();
             };
+
+            Splitter bar = new Splitter();   // drag to give the list more or less room
+            bar.Dock = DockStyle.Bottom;
+            bar.Height = Dpi.Px(5);
+            bar.MinSize = Dpi.Px(60);
+            bar.MinExtra = Dpi.Px(185);   // agrees with MostForFindings
+            bar.SplitterMoved += delegate
+            {
+                _findingsHeight = (int)Math.Round(_findings.Height * 100.0 / Dpi.Px(100));
+                SaveWorkspace();
+            };
+            Controls.Add(bar);        // before the list: docks above it
             Controls.Add(_findings);
+        }
+
+        // The toolbar, the search and a few rules always stay in view.
+        private int MostForFindings()
+        {
+            return Math.Max(Dpi.Px(60), ClientSize.Height - Dpi.Px(230));
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (_findings == null || _findings.IsDisposed || WindowState == FormWindowState.Minimized) return;
+            // Back to the chosen height when there is room again.
+            _findings.Height = Math.Min(Dpi.Px(_findingsHeight), MostForFindings());
         }
 
         private void FindingsDrawItem(object sender, DrawItemEventArgs e)
@@ -793,6 +853,7 @@ namespace WpadManager.App
             ws.OpenFiles.AddRange(_unavailable);
             ws.ActiveFile = SourcePath;
             ws.Theme = Theme.Code();
+            ws.FindingsHeight = _findingsHeight;
             // The default is stored as "not set", so it keeps following the exe if moved.
             ws.HistoryDir = PathEq(_historyDir, RuleStore.DefaultHistoryDir()) ? null : _historyDir;
             try { RuleStore.SaveWorkspace(_workspacePath, ws); } catch { }
@@ -912,6 +973,7 @@ namespace WpadManager.App
             Text = AppTitle + (Doc != null
                 ? " — " + Path.GetFileName(SourcePath) + (StateOf(Doc).Dirty ? " *" : "")
                 : "");
+            _save.Unsaved = Doc != null && StateOf(Doc).Dirty;
         }
 
         private void RefreshGrid()
@@ -926,13 +988,22 @@ namespace WpadManager.App
                 string comment = r.Comment != null ? r.Comment.Replace("\r\n", "\n").Replace("\n", "  |  ") : "";
                 int idx = _grid.Rows.Add(r.Order, r.Enabled ? "✓" : "—", "", cond, act, comment);
                 if (!r.Enabled) _grid.Rows[idx].DefaultCellStyle.ForeColor = Theme.P.TextMuted;
+                else ColorAction(_grid.Rows[idx].Cells["action"], r.Action);
             }
             // The default action row — editable via double-click.
             string def = ActionText.Format(Current.DefaultAction);
             int di = _grid.Rows.Add("→", "", "", "(default)", def,
                 "double-click to edit");
             _grid.Rows[di].DefaultCellStyle.ForeColor = Theme.P.Accent;
+            ColorAction(_grid.Rows[di].Cells["action"], Current.DefaultAction);
             ApplySearch();
+        }
+
+        // Where the traffic goes at first: straight out, or through a proxy.
+        private static void ColorAction(DataGridViewCell cell, List<ProxyEntry> action)
+        {
+            if (SystemInformation.HighContrast || action == null || action.Count == 0) return;
+            cell.Style.ForeColor = action[0].Kind == ProxyKind.Direct ? Theme.P.Ok : Theme.P.Info;
         }
 
         private bool IsDefaultRow(int rowIndex)
@@ -944,7 +1015,7 @@ namespace WpadManager.App
         {
             if (Doc == null)
             {
-                _status.Text = "No files open. Import a .pac/.dat or create a new one." + UnavailableNote();
+                _status.Text = "No files open. Use File → Import, or File → New." + UnavailableNote();
                 return;
             }
             _status.Text =
@@ -970,7 +1041,7 @@ namespace WpadManager.App
         private bool RequireDoc()
         {
             if (Doc != null) return true;
-            MessageBox.Show("Open a file (Import) or create a new one first.",
+            MessageBox.Show("Open a file first: File → Import, or File → New.",
                 "No file", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return false;
         }
@@ -1397,9 +1468,7 @@ namespace WpadManager.App
             }
             else
             {
-                lines.Add("Found: " + rep.Count(Severity.Critical) + " critical, " +
-                    rep.Count(Severity.Error) + " error, " + rep.Count(Severity.Warning) +
-                    " warning, " + rep.Count(Severity.Info) + " info. Double-click a problem to go to its rule.");
+                lines.Add(Totals(rep) + ". Double-click a line to go to its rule.");
                 for (int i = 0; i < rep.Findings.Count; i++)
                 {
                     Finding f = rep.Findings[i];
@@ -1425,6 +1494,19 @@ namespace WpadManager.App
             _findings.TopIndex = Math.Max(0, Math.Min(top, lines.Count - 1));
             _findings.EndUpdate();
             MarkRows(rep);
+        }
+
+        // "2 errors, 1 warning": only what there is.
+        private static string Totals(Report rep)
+        {
+            List<string> parts = new List<string>();
+            int critical = rep.Count(Severity.Critical), errors = rep.Count(Severity.Error),
+                warnings = rep.Count(Severity.Warning), info = rep.Count(Severity.Info);
+            if (critical > 0) parts.Add(critical + " critical");
+            if (errors > 0) parts.Add(errors + (errors == 1 ? " error" : " errors"));
+            if (warnings > 0) parts.Add(warnings + (warnings == 1 ? " warning" : " warnings"));
+            if (info > 0) parts.Add(info + (info == 1 ? " note" : " notes"));
+            return string.Join(", ", parts.ToArray());
         }
 
         // The table row a finding is about, or -1 (the code between the rules has no row).

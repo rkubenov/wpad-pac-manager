@@ -43,6 +43,7 @@ namespace WpadManager.Core.Storage
         public List<string> OpenFiles = new List<string>();
         public string ActiveFile;
         public string Theme;      // UI theme: "system" (default), "light" or "dark"
+        public int FindingsHeight; // height of the problems list at 100% scale; 0 = default
         public string HistoryDir; // where per-file histories live; null = "history" next to the exe
     }
 

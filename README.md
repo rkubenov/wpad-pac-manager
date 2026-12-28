@@ -26,7 +26,7 @@ rules visible, checks them, and keeps a per-file history so changes are safe and
   rules and **move them up / down** (right-click menu, `Ctrl+↑` / `Ctrl+↓`).
 - **Find** rules by any text in them (`Ctrl+F`, `Esc` shows all). Rules with errors (✖) or warnings (▲)
   are marked in the table; double-click a problem in the list below to go to its rule.
-- Keyboard: `Enter` edit, `Space` on/off, `Delete` delete, `F5` check, `Ctrl+S` save to file.
+- Keyboard: `Enter` edit, `Space` on/off, `Delete` delete, `F5` check, `Ctrl+S` save to file, `Ctrl+O` import, `Ctrl+N` new file.
 - Editable **default action** (the final fall-through `return`).
 - Condition & action **builder** — type a domain, URL pattern, subnet or proxy; the
   PAC expression is generated for you (and stays hand-editable).
@@ -72,7 +72,7 @@ version history next to the `.exe`):
 WpadManager.exe
 ```
 
-Then **Import…** a `.pac`/`.dat` file (try [`examples/sample.pac`](examples/sample.pac)), edit rules,
+Then **File → Import…** a `.pac`/`.dat` file (try [`examples/sample.pac`](examples/sample.pac)), edit rules,
 press **Check**, and **Save to file**.
 
 ### Command line

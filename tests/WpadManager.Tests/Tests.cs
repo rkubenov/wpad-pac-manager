@@ -1562,6 +1562,7 @@ namespace WpadManager.Tests
                 ws.ActiveFile = "C:\\b\\two.pac";
                 ws.Theme = "dark";
                 ws.HistoryDir = "D:\\hist";
+                ws.FindingsHeight = 240;
                 RuleStore.SaveWorkspace(tmp, ws);
 
                 WorkspaceState back = RuleStore.LoadWorkspace(tmp);
@@ -1570,6 +1571,7 @@ namespace WpadManager.Tests
                 Eq("C:\\b\\two.pac", back.ActiveFile, "workspace: active file kept");
                 Eq("dark", back.Theme, "workspace: theme kept");
                 Eq("D:\\hist", back.HistoryDir, "workspace: history folder kept");
+                Eq(240, back.FindingsHeight, "workspace: height of the problems list kept");
 
                 // A workspace written before themes existed loads with no theme (=> "system"), and
                 // the language that versions up to 1.1.0 kept is ignored.

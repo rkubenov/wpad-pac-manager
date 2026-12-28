@@ -263,7 +263,7 @@ namespace WpadManager.App
             p.SelectionText = SystemColors.HighlightText;
             p.Hover = SystemColors.ControlLight;
             p.Pressed = SystemColors.ControlDark;
-            p.GridLine = SystemColors.ControlDark;
+            p.GridLine = SystemColors.ControlLight;
             p.Critical = Color.FromArgb(176, 0, 0);
             p.Error = Color.FromArgb(196, 43, 28);
             p.Warning = Color.FromArgb(138, 90, 0);
@@ -350,6 +350,89 @@ namespace WpadManager.App
             try { SetWindowTheme(hwnd, name, null); }
             catch (DllNotFoundException) { }
             catch (EntryPointNotFoundException) { }
+        }
+    }
+
+    // Toolbar pictures, drawn from the symbol font that comes with Windows 10 and 11, so that
+    // they are sharp at any scale and follow the theme. Without the font there are only texts.
+    internal static class Icons
+    {
+        public const char File = '\uE7C3', Open = '\uE8E5', Export = '\uE792', Close = '\uE711', Save = '\uE74E',
+            History = '\uE81C', Add = '\uE710', Edit = '\uE70F', Delete = '\uE74D', OnOff = '\uE7E8',
+            Check = '\uE73E', Dns = '\uE774', Simulator = '\uE768', Settings = '\uE713';
+
+        private const string FontName = "Segoe MDL2 Assets";
+
+        public static int Size { get { return Dpi.Px(16); } }
+
+        public static Image Get(char icon) { return Get(icon, Theme.P.Text); }
+
+        public static Image Get(char icon, Color color)
+        {
+            using (Font font = new Font(FontName, Dpi.Px(14), GraphicsUnit.Pixel))
+            {
+                if (font.Name != FontName) return null;   // Windows gave another font instead
+                Bitmap b = new Bitmap(Size, Size);
+                using (Graphics g = Graphics.FromImage(b))
+                using (SolidBrush brush = new SolidBrush(color))
+                using (StringFormat center = new StringFormat(StringFormat.GenericTypographic))
+                {
+                    center.Alignment = center.LineAlignment = StringAlignment.Center;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                    g.DrawString(icon.ToString(), font, brush, new RectangleF(0, 0, Size, Size), center);
+                }
+                return b;
+            }
+        }
+    }
+
+    // "Save to file": filled with the accent color while there are changes to save.
+    internal sealed class SaveButton : ToolStripButton
+    {
+        private bool _unsaved;
+        private readonly Image _plain = Icons.Get(Icons.Save);
+        private readonly Image _filled = Icons.Get(Icons.Save,
+            SystemInformation.HighContrast ? SystemColors.HighlightText : Color.White);
+
+        public SaveButton() : base("Save to file") { Image = _plain; }
+
+        public bool Unsaved
+        {
+            get { return _unsaved; }
+            set
+            {
+                if (_unsaved == value) return;
+                _unsaved = value;
+                Image = value ? _filled : _plain;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (!_unsaved) { base.OnPaint(e); return; }
+            bool contrast = SystemInformation.HighContrast;
+            Color back = contrast ? SystemColors.Highlight
+                : Pressed ? Color.FromArgb(0, 62, 120) : Selected ? Color.FromArgb(0, 78, 152) : Color.FromArgb(0, 95, 184);
+            using (SolidBrush b = new SolidBrush(back)) e.Graphics.FillRectangle(b, 0, 0, Width, Height);
+            Rectangle r = ContentRectangle;
+            if (_filled != null)
+            {
+                e.Graphics.DrawImage(_filled, r.Left, (Height - Icons.Size) / 2, Icons.Size, Icons.Size);
+                r = new Rectangle(r.Left + Icons.Size, r.Top, r.Width - Icons.Size, r.Height);
+            }
+            TextRenderer.DrawText(e.Graphics, Text, Font, r, contrast ? SystemColors.HighlightText : Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_plain != null) _plain.Dispose();
+                if (_filled != null) _filled.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 
